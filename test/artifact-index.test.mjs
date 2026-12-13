@@ -11,7 +11,7 @@ import path from "node:path";
 import {
 	scanArtifacts, loadState, saveState, flagFor, recordReviewed,
 	formatOption, hashContent, setArchived, clearArchived, splitByArchive,
-	removeArtifactFiles, removeRecords, EXCLUDED_DIRS,
+	removeArtifactFiles, removeRecords, markReviewedAndArchive, EXCLUDED_DIRS,
 } from "../src/artifact-index.ts";
 
 async function fixture() {
@@ -152,16 +152,28 @@ test("EXCLUDED_DIRS covers the noise set", () => {
 });
 
 test("recordReviewed merges and preserves archivedAt", () => {
-	const archivedStore = setArchived({}, "/x/y.md", 999);
+	const archivedStore = setArchived({}, "/x/y.md", "h9", 999);
 	const reviewed = recordReviewed(archivedStore, "/x/y.md", "hash2", 12345);
 	assert.equal(reviewed["/x/y.md"].archivedAt, 999);
 	assert.equal(reviewed["/x/y.md"].hash, "hash2");
 	assert.equal(reviewed["/x/y.md"].lastSentAt, 12345);
 });
 
+test("markReviewedAndArchive stamps hash + archivedAt + timestamps in one step", () => {
+	const store = recordReviewed({}, "/a.md", "old", 1);
+	const next = markReviewedAndArchive(store, "/a.md", "new", 500);
+	assert.deepEqual(next["/a.md"], { hash: "new", lastReviewedAt: 500, lastSentAt: 500, archivedAt: 500 });
+});
+
+test("setArchived stamps the current hash (revival baseline)", () => {
+	const store = setArchived({}, "/a.md", "h-current", 200);
+	assert.equal(store["/a.md"].archivedAt, 200);
+	assert.equal(store["/a.md"].hash, "h-current");
+});
+
 test("setArchived/clearArchived round-trip preserves review fields", () => {
 	let store = recordReviewed({}, "/a.md", "h1", 100);
-	store = setArchived(store, "/a.md", 200);
+	store = setArchived(store, "/a.md", "h1", 200);
 	assert.equal(store["/a.md"].archivedAt, 200);
 	assert.equal(store["/a.md"].hash, "h1");
 	store = clearArchived(store, "/a.md");
@@ -170,16 +182,24 @@ test("setArchived/clearArchived round-trip preserves review fields", () => {
 	assert.equal(clearArchived(store, "/missing.md")["/missing.md"], undefined);
 });
 
-test("splitByArchive partitions active vs archived", () => {
+test("splitByArchive partitions active vs archived (hash-matched)", () => {
 	const entries = [
 		{ absPath: "/a.md", hash: "h1" },
 		{ absPath: "/b.md", hash: "h2" },
 		{ absPath: "/c.md", hash: "h3" },
 	];
-	const store = { "/b.md": { archivedAt: 1 } };
+	const store = { "/b.md": { archivedAt: 1, hash: "h2" } };
 	const { active, archived } = splitByArchive(entries, store);
 	assert.deepEqual(active.map((e) => e.absPath), ["/a.md", "/c.md"]);
 	assert.deepEqual(archived.map((e) => e.absPath), ["/b.md"]);
+});
+
+test("revival rule: archived entry with CHANGED hash returns to active", () => {
+	const entries = [{ absPath: "/b.md", hash: "h2-NEW" }];
+	const store = { "/b.md": { archivedAt: 1, hash: "h2-old" } };
+	const { active, archived } = splitByArchive(entries, store);
+	assert.deepEqual(active.map((e) => e.absPath), ["/b.md"]);
+	assert.deepEqual(archived, []);
 });
 
 test("removeArtifactFiles deletes files and tolerates missing ones", async () => {

@@ -15,18 +15,21 @@ Already symlinked globally:
 ## Usage
 
 ### `/artifacts` command
-- `/artifacts` — scans **`.pi/artifacts/` only** (never the worktree), lists
-  documents with review-state flags, and opens a picker:
-  - `● UNREVIEWED` — never reviewed, or content changed since the last review
-  - `✓ clean` — reviewed at the current content hash
-  - `🗄 Archive an artifact…` — pick an active doc to archive (state flag; the
-    file stays put). Archived docs leave the active list.
-  - `📦 Manage archived (N)` — the archived list: `↩ Restore · <path>` per item,
-    plus `💥 Purge ALL archived (N)` which **permanently deletes the files**
-    behind a confirmation dialog (safe: no overlay is open at picker time).
+- `/artifacts` — opens the **picker overlay** over `.pi/artifacts/` only
+  (never the worktree), with two views (`Tab` switches):
+  - **Live (N)** — active docs with flags: `● UNREVIEWED` (never reviewed or
+    changed since last review) / `✓ clean` (reviewed at current hash).
+    Keys: `↑↓`/`jk` move · `Enter` open for review · `a` archive the
+    highlighted doc in place · `esc` close.
+  - **Archived (N)** — keys: `↑↓`/`jk` move · `r` restore · `p` purge all
+    (internal y/n confirm — **permanently deletes the files**) · `esc` close.
+    No host dialogs anywhere: confirmations are in-overlay (freeze lesson).
 - `/artifacts <path>` — reviews that file directly (escape hatch).
+- **Lifecycle (v0.5.0)**: review sends AUTO-ARCHIVE the document; an archived
+  document revives to Live only when its content hash changes (agent edited
+  it). Archive/restore/purge are state operations — files never move alone.
 - On send, the payload returns as a user message (readable summary + fenced
-  JSON) and the file is marked reviewed at its current hash.
+  JSON).
 - Empty `.pi/artifacts/` → guidance message pointing at the skill convention.
 
 ### Bundled skill: `artifact-review`
@@ -72,14 +75,14 @@ and a preview of the current line's comment.
 
 ## Review state
 `~/.pi/agent/doc-reviewer/state.json` — global store keyed by absolute path
-(content sha256 + timestamps + optional `archivedAt`). Archive/restore are state
-flags — files never move on their own. Reviewing never writes into reviewed
-repos. Reset flags: delete the file.
+(content sha256 + timestamps + optional `archivedAt`; archiving stamps the
+current hash, and a differing hash revives the entry to Live). Reviewing never
+writes into reviewed repos. Reset flags: delete the file.
 
 ## Development
 ```bash
 npm install        # devDeps PINNED to the runtime version (1.1.0)
-npm test           # 47 pure-logic tests (node --test, TS stripped by node)
+npm test           # 57 pure-logic tests (node --test, TS stripped by node)
 npm run typecheck  # tsc --noEmit against pi 1.1.0 types
 npm run verify     # both
 ```

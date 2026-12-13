@@ -133,14 +133,25 @@ export function flagFor(entry: Pick<ArtifactEntry, "absPath" | "hash">, store: R
 	return rec && typeof rec.hash === "string" && rec.hash === entry.hash ? "clean" : "unreviewed";
 }
 
-/** Record a successful review send for a file (immutable merge — preserves archivedAt and other fields). */
+/** Record a successful review send for a file (immutable merge — preserves other fields). */
 export function recordReviewed(store: ReviewStore, absPath: string, hash: string, now: number = Date.now()): ReviewStore {
 	return { ...store, [absPath]: { ...store[absPath], hash, lastReviewedAt: now, lastSentAt: now } };
 }
 
-/** Mark an artifact archived (preserves review fields). */
-export function setArchived(store: ReviewStore, absPath: string, now: number = Date.now()): ReviewStore {
-	return { ...store, [absPath]: { ...store[absPath], archivedAt: now } };
+/**
+ * Review-send + auto-archive in one step (v0.5.0 lifecycle: reviewed artifacts
+ * leave the active list automatically and return only when content changes).
+ */
+export function markReviewedAndArchive(store: ReviewStore, absPath: string, hash: string, now: number = Date.now()): ReviewStore {
+	return { ...store, [absPath]: { ...store[absPath], hash, lastReviewedAt: now, lastSentAt: now, archivedAt: now } };
+}
+
+/**
+ * Mark an artifact archived. Stamps the CURRENT content hash so the revival
+ * rule ("only back if there is a new change") compares against archive time.
+ */
+export function setArchived(store: ReviewStore, absPath: string, hash: string, now: number = Date.now()): ReviewStore {
+	return { ...store, [absPath]: { ...store[absPath], archivedAt: now, hash } };
 }
 
 /** Remove the archive flag (restores to the active list; review fields untouched). */
@@ -151,7 +162,12 @@ export function clearArchived(store: ReviewStore, absPath: string): ReviewStore 
 	return { ...store, [absPath]: rest };
 }
 
-/** Partition scanned entries into active vs archived per the state store. */
+/**
+ * Partition scanned entries into active vs archived per the state store.
+ * Revival rule (v0.5.0): an archived entry returns to ACTIVE when its content
+ * hash differs from the hash stamped at archive time — "only brought back if
+ * there is a new change".
+ */
 export function splitByArchive(
 	entries: ArtifactEntry[],
 	store: ReviewStore,
@@ -159,7 +175,9 @@ export function splitByArchive(
 	const active: ArtifactEntry[] = [];
 	const archived: ArtifactEntry[] = [];
 	for (const e of entries) {
-		(store[e.absPath]?.archivedAt ? archived : active).push(e);
+		const rec = store[e.absPath];
+		const staysArchived = Boolean(rec?.archivedAt) && rec?.hash === e.hash;
+		(staysArchived ? archived : active).push(e);
 	}
 	return { active, archived };
 }

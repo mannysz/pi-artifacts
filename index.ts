@@ -2,13 +2,18 @@
  * pi-doc-reviewer — line-by-line document reviewer for the pi TUI.
  *
  * Entry points:
- *   - Slash command: /artifacts [path]   → no path: pick from a scanned list of
- *     markdown artifacts (flagged with unreviewed changes since last review);
- *     with path: review that file directly. Sends the payload back as a user message.
+ *   - Slash command: /artifacts [path]   → no path: picker overlay with Live/Archived
+ *     views (a=archive, r=restore, p=purge-all behind an internal y/n confirm,
+ *     Tab=switch view, Enter=open for review, esc=close); with path: review that
+ *     file directly. Sends the payload back as a user message.
  *   - Agent tool:    request_review      → returns the payload as the tool result.
  *
- * Review state (which files are reviewed and at which content hash) lives in
- * ~/.pi/agent/doc-reviewer/state.json — global, so reviewing never dirties repos.
+ * Lifecycle (v0.5.0): review sends AUTO-ARCHIVE the artifact; an archived
+ * artifact revives to the active list only when its content hash changes.
+ * Archive/restore/purge are state operations — files never move on their own.
+ *
+ * Review state lives in ~/.pi/agent/doc-reviewer/state.json — global, so
+ * reviewing never dirties repos.
  *
  * The factory only registers capabilities; no side effects at load time.
  * All UI paths are guarded behind ctx.mode === "tui".
@@ -26,18 +31,20 @@ import {
 	scanArtifacts,
 	loadState,
 	saveState,
-	flagFor,
-	recordReviewed,
-	formatOption,
 	hashContent,
 	setArchived,
 	clearArchived,
 	splitByArchive,
 	removeArtifactFiles,
 	removeRecords,
-	type ArtifactEntry,
-	type ReviewStore,
+	markReviewedAndArchive,
 } from "./src/artifact-index.ts";
+import {
+	ArtifactPickerComponent,
+	type PickerCallbacks,
+	type PickerInitial,
+	type PickerResult,
+} from "./src/artifact-picker.ts";
 
 type ReviewCtx = Pick<ExtensionContext, "mode" | "cwd" | "ui">;
 
@@ -71,64 +78,28 @@ function openReviewer(ctx: ReviewCtx, file: string, lines: string[]): Promise<Re
 	);
 }
 
-/** Mark a file reviewed (current-content hash) in the global state store. Best-effort. */
-async function markReviewed(absPath: string, lines: string[]): Promise<void> {
+/** Record a review send: mark reviewed AND auto-archive (v0.5.0 lifecycle —
+ *  reviewed artifacts leave the active list; a content change revives them). */
+async function recordSend(absPath: string, lines: string[]): Promise<void> {
 	try {
 		const store = await loadState();
-		await saveState(recordReviewed(store, absPath, hashContent(lines.join("\n"))));
+		await saveState(markReviewedAndArchive(store, absPath, hashContent(lines.join("\n"))));
 	} catch {
 		/* never block the review flow on state bookkeeping */
 	}
 }
 
-/** Pick an active artifact and archive it (state flag; the file stays put). */
-async function archiveFlow(ctx: ReviewCtx, store: ReviewStore, active: ArtifactEntry[]): Promise<void> {
-	if (active.length === 0) {
-		ctx.ui.notify("No active artifacts to archive.", "info");
-		return;
-	}
-	const options = active.map((e) => formatOption(e, flagFor(e, store)));
-	const choice = await ctx.ui.select("Which artifact to archive?", options);
-	if (!choice) return;
-	const idx = options.indexOf(choice);
-	if (idx < 0) return;
-	const entry = active[idx]!;
-	await saveState(setArchived(store, entry.absPath));
-	ctx.ui.notify(`Archived ${entry.relPath} — restore via 📦 Manage archived`, "info");
-}
-
-/**
- * Archived list: per-item restore, or purge-all behind a confirmation
- * (permanent file deletion). Host confirm is SAFE here: no overlay is open
- * (the harness freeze was a host dialog rendered beneath a full-screen overlay).
- */
-async function manageArchivedFlow(ctx: ReviewCtx, store: ReviewStore, archived: ArtifactEntry[]): Promise<void> {
-	if (archived.length === 0) {
-		ctx.ui.notify("No archived artifacts.", "info");
-		return;
-	}
-	const PURGE = `💥 Purge ALL archived (${archived.length}) — permanent delete`;
-	const options = [...archived.map((e) => `↩ Restore · ${e.relPath}`), PURGE];
-	const choice = await ctx.ui.select("Archived artifacts", options);
-	if (!choice) return;
-	if (choice === PURGE) {
-		const ok = await ctx.ui.confirm(
-			"Purge all archived artifacts?",
-			`Permanently delete ${archived.length} file(s):\n${archived.map((e) => "• " + e.relPath).join("\n")}`,
-		);
-		if (!ok) return;
-		const paths = archived.map((e) => e.absPath);
-		const deleted = await removeArtifactFiles(paths);
-		await saveState(removeRecords(store, paths));
-		ctx.ui.notify(`Purged ${deleted.length}/${paths.length} archived artifact(s).`, "info");
-		return;
-	}
-	const idx = options.indexOf(choice);
-	if (idx >= 0 && idx < archived.length) {
-		const entry = archived[idx]!;
-		await saveState(clearArchived(store, entry.absPath));
-		ctx.ui.notify(`Restored ${entry.relPath}`, "info");
-	}
+/** Open the artifact picker overlay (Live/Archived views, internal keys).
+ *  Resolves with the chosen entry for review, or null when closed. */
+function openPicker(ctx: ReviewCtx, initial: PickerInitial, cb: PickerCallbacks): Promise<PickerResult> {
+	return ctx.ui.custom<PickerResult>(
+		(tui: TUI, theme: Theme, _keybindings: KeybindingsManager, done) =>
+			new ArtifactPickerComponent(tui, theme, initial, cb, done),
+		{
+			overlay: true,
+			overlayOptions: { width: "80%", maxHeight: "70%", anchor: "center" },
+		},
+	);
 }
 
 export default function docReviewer(pi: ExtensionAPI) {
@@ -158,31 +129,26 @@ export default function docReviewer(pi: ExtensionAPI) {
 					ctx.ui.notify("No artifacts in .pi/artifacts/. Ask the agent to place documents there (artifact-review skill), or review a specific file: /artifacts <path>", "info");
 					return;
 				}
-				const store = await loadState();
+				let store = await loadState();
 				const { active, archived } = splitByArchive(entries, store);
-
-				const ARCHIVE_ACTION = "🗄 Archive an artifact…";
-				const MANAGE_ACTION = `📦 Manage archived (${archived.length})`;
-				const options = [
-					...active.map((e) => formatOption(e, flagFor(e, store))),
-					ARCHIVE_ACTION,
-					MANAGE_ACTION,
-				];
-				const choice = await ctx.ui.select("Review an artifact", options);
-				if (!choice) return;
-				const idx = options.indexOf(choice);
-				if (idx < 0) return;
-
-				if (choice === ARCHIVE_ACTION) {
-					await archiveFlow(ctx, store, active);
-					return;
-				}
-				if (choice === MANAGE_ACTION) {
-					await manageArchivedFlow(ctx, store, archived);
-					return;
-				}
-
-				const entry = active[idx]!;
+				const picked = await openPicker(ctx, { active, archived, store }, {
+					onArchive: async (entry) => {
+						store = setArchived(store, entry.absPath, entry.hash);
+						await saveState(store);
+					},
+					onRestore: async (entry) => {
+						store = clearArchived(store, entry.absPath);
+						await saveState(store);
+					},
+					onPurgeAll: async (victims) => {
+						const paths = victims.map((e) => e.absPath);
+						await removeArtifactFiles(paths);
+						store = removeRecords(store, paths);
+						await saveState(store);
+					},
+				});
+				if (!picked) return;
+				const entry = picked.entry;
 				let content: string;
 				try {
 					content = await readFile(entry.absPath, "utf-8");
@@ -201,7 +167,7 @@ export default function docReviewer(pi: ExtensionAPI) {
 			}
 			// Readable markdown summary followed by the exact payload as a fenced json block.
 			pi.sendUserMessage(buildSummaryText(outcome));
-			await markReviewed(targetFile, targetLines);
+			await recordSend(targetFile, targetLines);
 		},
 	});
 
@@ -245,7 +211,7 @@ export default function docReviewer(pi: ExtensionAPI) {
 					details: outcome,
 				};
 			}
-			await markReviewed(loaded.file, loaded.lines);
+			await recordSend(loaded.file, loaded.lines);
 			return {
 				content: [{ type: "text", text: buildSummaryText(outcome, params.context) }],
 				details: outcome,

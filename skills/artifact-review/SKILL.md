@@ -31,10 +31,12 @@ line cursor (`↑↓`/`jk`), per-line comments (`c` → dialog: enter saves, esc
 - Keep filenames descriptive; the picker shows path · line count · mtime · flag.
 - After addressing the user's comments, update the document and offer review
   again — the changed hash re-flags it as `● UNREVIEWED`.
-- The user can ARCHIVE artifacts from the picker (🗄). Archived documents
-  disappear from the active list until restored (📦 Manage archived); "Purge
-  ALL archived" deletes them permanently (with confirmation). If a document you
-  placed stops appearing, it was likely archived — do NOT recreate it; ask the
-  user or restore it from 📦 Manage archived.
+- Lifecycle: review sends AUTO-ARCHIVE documents (they leave the user's active
+  list); an archived document revives automatically when its content changes.
+  The user can also archive (`a`), restore (`r`), and purge-all (`p`, permanent
+  file deletion behind an internal confirmation) from the /artifacts picker's
+  Live/Archived views (`Tab` switches). If a document you placed stops
+  appearing, it was archived (manually or after review) — do NOT recreate it;
+  editing it in place revives it, or ask the user.
 - For a quick look at a single file without the picker convention, the user can
   always run `/artifacts <path>` directly.
