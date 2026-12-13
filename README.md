@@ -50,7 +50,8 @@ comments come back as the tool result.
 | `y` | send comments to the agent (internal y/n confirm) |
 | `Esc` in browse mode | discard everything and exit (internal y/n confirm) |
 
-Commented lines keep a `●` gutter marker; the footer shows the comment count
+Commented lines keep a `💬` gutter marker (width-padded via `visibleWidth()` so
+columns align on any terminal); the footer shows the comment count
 and a preview of the current line's comment.
 
 ## Layout & architecture rules

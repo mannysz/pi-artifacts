@@ -237,8 +237,18 @@ export class ReviewerComponent implements Component, Focusable {
 			const logical = highlighted.lineMap[di]!;
 			const isCurrent = logical === this.cursor;
 			const isCommented = this.state.hasComment(logical + 1);
-			const marker = isCurrent ? "▸" : isCommented ? "●" : " ";
-			const gutter = isCurrent || isCommented ? safeStyle(this.tl, ` ${marker} `, { fg: "accent" }) : "   ";
+			// Gutter markers: ▸ current line, 💬 commented line. The emoji is a WIDE
+			// character (2 cols on most terminals), so pad via visibleWidth() to keep
+			// columns aligned even where the emoji renders narrow.
+			const rawGutter = isCurrent
+				? safeStyle(this.tl, " ▸ ", { fg: "accent" })
+				: isCommented
+					? safeStyle(this.tl, "💬 ", { fg: "accent" })
+					: "   ";
+			const gutter =
+				visibleWidth(rawGutter) < GUTTER_WIDTH
+					? rawGutter + " ".repeat(GUTTER_WIDTH - visibleWidth(rawGutter))
+					: rawGutter;
 			const body = truncateToWidth(highlighted.lines[di]!, Math.max(1, gutteredWidth));
 			fileLines.push(truncateToWidth(gutter + body, w));
 		}
