@@ -1,19 +1,29 @@
 /**
- * Reviewer component: line-by-line document review surface for ctx.ui.custom().
+ * Reviewer component: FULL-WIDTH line-by-line document review surface for
+ * ctx.ui.custom() (full-screen overlay).
  *
- * Browse mode: file lines with a 3-char gutter ("▸" current line, "●" commented
- * lines in accent), viewport windowing for long files, right-side comment panel
- * when the terminal is >= 100 cols wide (bottom panel when narrower).
+ * Layout: markdown view spans the entire width with a 3-char gutter
+ * ("▸" current line, "●" commented lines). No side panel — comments are
+ * captured through an in-overlay dialog box and tracked via gutter markers
+ * plus a footer preview.
  *
- * Comment mode ("c"): an embedded pi-tui Input in the panel area. Enter or esc
- * saves; esc with empty text on a new comment cancels; esc with cleared text on
- * an existing comment deletes it. Focus is forwarded to the Input child (IME).
+ * ALL interactions are internal key-states (doom-overlay pattern). NO host
+ * dialogs (ctx.ui.confirm/input/editor) are opened while this overlay is up:
+ * a focused full-screen overlay retains input ownership, so host dialogs
+ * render BENEATH it (invisible) while stealing input — that deadlock froze
+ * the harness on esc (Manny smoke test, Dec 13). Confirmation prompts are
+ * rendered as in-overlay boxes with y/n handling.
  *
- * "y" finishes (confirm → payload), "d" deletes the current line's comment
- * (confirm), esc in browse mode asks before discarding everything.
+ * Modes:
+ * - browse:          ↑↓/jk move, PageUp/Down jump, c comment, d delete,
+ *                    y send, esc discard
+ * - comment:         dialog box with embedded Input; enter = save, esc = discard
+ * - confirm-delete:  "Delete comment on L<n>?"   y = delete, n/esc = keep
+ * - confirm-send:    "Send N comment(s)?"         y = send, n/esc = keep reviewing
+ * - confirm-discard: "Discard everything?"        y = discard, n/esc = keep reviewing
  */
 
-import { Input, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { Input, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { Component, Focusable, TUI } from "@earendil-works/pi-tui";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { MarkdownHighlighter } from "./highlighter.ts";
@@ -22,14 +32,14 @@ import { ReviewState, type ReviewPayload } from "./review-state.ts";
 import { buildStyleFn, safeStyle, asThemeLike, type ThemeLike } from "./theme-style.ts";
 
 export type ReviewOutcome = ReviewPayload;
-export type ConfirmFn = (title: string, message: string) => Promise<boolean>;
 
 const GUTTER_WIDTH = 3; // " ▸ " / " ● " / "   "
-const PANEL_BREAKPOINT = 100; // side panel at >= 100 cols, bottom panel below
-const MIN_SIDE_PANEL = 28;
-const MAX_SIDE_PANEL = 40;
 const DEFAULT_TERM_HEIGHT = 24;
-const MAX_BOTTOM_PANEL_BODY = 6;
+const DIALOG_MIN_WIDTH = 44;
+const DIALOG_MAX_WIDTH = 88;
+const COMMENT_PREVIEW_WIDTH = 60;
+
+type Mode = "browse" | "comment" | "confirm-delete" | "confirm-send" | "confirm-discard";
 
 export class ReviewerComponent implements Component, Focusable {
 	private tui: TUI;
@@ -37,13 +47,11 @@ export class ReviewerComponent implements Component, Focusable {
 	private file: string;
 	private lines: string[];
 	private state: ReviewState;
-	private confirm: ConfirmFn;
 	private done: (result: ReviewOutcome) => void;
 	private _focused = false;
-	private mode: "browse" | "comment" = "browse";
+	private mode: Mode = "browse";
 	private cursor = 0; // 0-based logical line index
 	private viewHeight = 16; // file display rows from the last render (for PageUp/Down)
-	private busy = false; // true while a confirm dialog is open
 	private doneCalled = false;
 	private scrollStart: number | undefined;
 	private input = new Input({ placeholder: "your comment…" });
@@ -66,7 +74,6 @@ export class ReviewerComponent implements Component, Focusable {
 		file: string,
 		lines: string[],
 		state: ReviewState,
-		confirm: ConfirmFn,
 		done: (result: ReviewOutcome) => void,
 	) {
 		this.tui = tui;
@@ -74,25 +81,32 @@ export class ReviewerComponent implements Component, Focusable {
 		this.file = file;
 		this.lines = lines;
 		this.state = state;
-		this.confirm = confirm;
 		this.done = done;
 		this.tl = asThemeLike(theme);
 		this.styleFn = buildStyleFn(this.tl);
 		if (this.lines.length === 0) this.lines = [""];
-		this.input.onSubmit = () => this.submitComment();
-		this.input.onEscape = () => this.escapeComment();
+		this.input.onSubmit = () => this.saveComment();
+		this.input.onEscape = () => this.discardComment();
 	}
 
 	// ------------------------------------------------------------------ input
 
 	handleInput(data: string): void {
-		if (this.busy || this.doneCalled) return;
+		if (this.doneCalled) return;
+
 		if (this.mode === "comment") {
-			// Browse keys are inert while commenting; the Input child owns everything.
+			// The Input child owns everything (onSubmit/onEscape fire callbacks).
 			this.input.handleInput(data);
 			this.tui.requestRender();
 			return;
 		}
+
+		if (this.mode.startsWith("confirm-")) {
+			this.handleConfirmKey(data);
+			return;
+		}
+
+		// browse mode
 		if (matchesKey(data, "up") || data === "k") {
 			this.move(-1);
 		} else if (matchesKey(data, "down") || data === "j") {
@@ -104,12 +118,37 @@ export class ReviewerComponent implements Component, Focusable {
 		} else if (data === "c") {
 			this.enterCommentMode();
 		} else if (data === "d") {
-			void this.deleteCurrentComment();
+			if (this.state.hasComment(this.cursor + 1)) this.mode = "confirm-delete";
+			this.tui.requestRender();
 		} else if (data === "y") {
-			void this.finishReview();
+			this.mode = "confirm-send";
+			this.tui.requestRender();
 		} else if (matchesKey(data, "escape")) {
-			void this.discardReview();
+			this.mode = "confirm-discard";
+			this.tui.requestRender();
 		}
+	}
+
+	private handleConfirmKey(data: string): void {
+		const yes = data === "y" || data === "Y" || matchesKey(data, "enter");
+		const no = data === "n" || data === "N" || matchesKey(data, "escape");
+		if (!yes && !no) return;
+		const mode = this.mode;
+		this.mode = "browse";
+		if (yes) {
+			if (mode === "confirm-delete") {
+				this.state.deleteComment(this.cursor + 1);
+			} else if (mode === "confirm-send") {
+				this.doneCalled = true;
+				this.done(this.state.sortedPayload(this.file));
+				return;
+			} else if (mode === "confirm-discard") {
+				this.doneCalled = true;
+				this.done({ file: this.file, comments: [], cancelled: true });
+				return;
+			}
+		}
+		this.tui.requestRender();
 	}
 
 	private move(delta: number): void {
@@ -129,83 +168,26 @@ export class ReviewerComponent implements Component, Focusable {
 		this.tui.requestRender();
 	}
 
+	/** Enter: save non-empty text. Empty input behaves like esc (discard). */
+	private saveComment(): void {
+		const text = this.input.getValue();
+		if (text.trim() !== "") {
+			this.state.setComment(this.cursor + 1, text.trim());
+		}
+		this.exitCommentMode();
+	}
+
+	/** Esc: discard changes to this comment — restore the pre-dialog state exactly. */
+	private discardComment(): void {
+		// Input holds the prefill unless the user typed; discarding means the
+		// state simply keeps whatever it had (we never mutated it mid-dialog).
+		this.exitCommentMode();
+	}
+
 	private exitCommentMode(): void {
 		this.mode = "browse";
 		this.input.focused = false;
 		this.tui.requestRender();
-	}
-
-	/** Enter: save non-empty text; empty behaves like esc. */
-	private submitComment(): void {
-		const text = this.input.getValue();
-		if (text.trim() === "") {
-			this.escapeComment();
-			return;
-		}
-		this.state.setComment(this.cursor + 1, text);
-		this.exitCommentMode();
-	}
-
-	/** Esc: save non-empty text; empty on an existing comment deletes it; empty on a new one cancels. */
-	private escapeComment(): void {
-		const text = this.input.getValue();
-		const line = this.cursor + 1;
-		if (text.trim() === "") {
-			if (this.state.hasComment(line)) this.state.deleteComment(line);
-			this.exitCommentMode();
-			return;
-		}
-		this.state.setComment(line, text);
-		this.exitCommentMode();
-	}
-
-	// --------------------------------------------------------------- actions
-
-	private async deleteCurrentComment(): Promise<void> {
-		const line = this.cursor + 1;
-		if (!this.state.hasComment(line)) return;
-		this.busy = true;
-		let ok = false;
-		try {
-			ok = await this.confirm("Delete comment?", `Delete the comment on line ${line}?`);
-		} finally {
-			this.busy = false;
-		}
-		if (ok) this.state.deleteComment(line);
-		this.tui.requestRender();
-	}
-
-	private async finishReview(): Promise<void> {
-		const count = this.state.count;
-		this.busy = true;
-		let ok = false;
-		try {
-			ok = await this.confirm("Done reviewing?", `Send ${count} comment${count === 1 ? "" : "s"} back to the agent?`);
-		} finally {
-			this.busy = false;
-		}
-		if (!ok) {
-			this.tui.requestRender();
-			return;
-		}
-		this.doneCalled = true;
-		this.done(this.state.sortedPayload(this.file));
-	}
-
-	private async discardReview(): Promise<void> {
-		this.busy = true;
-		let ok = false;
-		try {
-			ok = await this.confirm("Discard review?", "Discard all review changes and exit?");
-		} finally {
-			this.busy = false;
-		}
-		if (!ok) {
-			this.tui.requestRender();
-			return;
-		}
-		this.doneCalled = true;
-		this.done({ file: this.file, comments: [], cancelled: true });
 	}
 
 	// ---------------------------------------------------------------- render
@@ -219,76 +201,34 @@ export class ReviewerComponent implements Component, Focusable {
 	}
 
 	private terminalHeight(): number {
-		const rows = this.tui?.terminal?.rows;
+		const rows = (this.tui as { terminal?: { rows?: number } })?.terminal?.rows;
 		return typeof rows === "number" && rows > 0 ? rows : DEFAULT_TERM_HEIGHT;
 	}
 
 	render(width: number): string[] {
 		const w = Math.max(20, width);
-		const sidePanel = w >= PANEL_BREAKPOINT;
-		const panelWidth = sidePanel
-			? Math.min(MAX_SIDE_PANEL, Math.max(MIN_SIDE_PANEL, Math.floor(w * 0.35)))
-			: 0;
-		const fileAreaWidth = sidePanel ? w - panelWidth - 1 : w; // -1: divider column
-		const gutteredWidth = Math.max(8, fileAreaWidth - GUTTER_WIDTH);
+		const gutteredWidth = Math.max(8, w - GUTTER_WIDTH);
 
 		const highlighted = this.highlighter.result(this.lines, gutteredWidth, this.styleFn);
 		const displayCount = highlighted.lines.length;
 
-		// Full-screen overlay owns the terminal: use the full row budget (no editor-slot margin).
+		// Full-screen overlay owns the terminal: full row budget, minus header+footer.
 		const totalRows = Math.max(6, this.terminalHeight());
-		const bodyRows = Math.max(3, totalRows - 2); // minus header + footer
-
-		const commenting = this.mode === "comment";
-		const inputRows = commenting ? 2 : 0; // prompt row + input row
-
-		// Panel content first, so the narrow layout can size the file area around it.
-		let panelInnerWidth: number;
-		let panelLines: string[];
-		if (sidePanel) {
-			panelInnerWidth = panelWidth - 2;
-			const entries = this.panelEntries(panelInnerWidth);
-			let body = entries.lines;
-			if (commenting) {
-				// Keep room for the title + prompt + input row so the input stays visible.
-				const keep = Math.max(0, bodyRows - 1 - inputRows);
-				if (body.length > keep) body = body.slice(0, keep);
-			}
-			panelLines = [this.panelTitle(), ...body];
-			if (commenting) panelLines.push(this.panelInputPrompt(panelInnerWidth), ...this.renderInputRow(panelInnerWidth));
-			while (panelLines.length < bodyRows) panelLines.push("");
-			if (panelLines.length > bodyRows) panelLines.length = bodyRows;
-		} else {
-			panelInnerWidth = Math.max(10, w - 4);
-			const entries = this.panelEntries(panelInnerWidth);
-			const rowCount = Math.min(MAX_BOTTOM_PANEL_BODY, Math.max(1, entries.rowCount + inputRows));
-			let body = entries.lines;
-			if (commenting) {
-				const keep = Math.max(0, rowCount - 1 - inputRows);
-				if (body.length > keep) body = body.slice(0, keep);
-			}
-			panelLines = [this.panelTitle(), ...body];
-			if (commenting) panelLines.push(this.panelInputPrompt(panelInnerWidth), ...this.renderInputRow(panelInnerWidth));
-			if (panelLines.length > rowCount + 1) panelLines.length = rowCount + 1;
-			while (panelLines.length < rowCount + 1) panelLines.push("");
-		}
-		const panelRows = panelLines.length;
-
-		const fileRows = sidePanel ? bodyRows : Math.max(3, bodyRows - panelRows);
-		this.viewHeight = fileRows;
+		const bodyRows = Math.max(3, totalRows - 2);
 
 		// Scroll window: keep the cursor's display line visible.
 		let cursorDisplay = highlighted.lineMap.indexOf(this.cursor);
 		if (cursorDisplay < 0) cursorDisplay = 0;
 		let start = this.scrollStart ?? 0;
 		if (cursorDisplay < start) start = cursorDisplay;
-		if (cursorDisplay >= start + fileRows) start = cursorDisplay - fileRows + 1;
-		start = Math.max(0, Math.min(start, Math.max(0, displayCount - fileRows)));
+		if (cursorDisplay >= start + bodyRows) start = cursorDisplay - bodyRows + 1;
+		start = Math.max(0, Math.min(start, Math.max(0, displayCount - bodyRows)));
 		this.scrollStart = start;
+		this.viewHeight = bodyRows;
 
-		// File lines with gutter.
+		// File lines with gutter (full width — no panel, no divider).
 		const fileLines: string[] = [];
-		for (let row = 0; row < fileRows; row++) {
+		for (let row = 0; row < bodyRows; row++) {
 			const di = start + row;
 			if (di >= displayCount) {
 				fileLines.push("");
@@ -300,48 +240,68 @@ export class ReviewerComponent implements Component, Focusable {
 			const marker = isCurrent ? "▸" : isCommented ? "●" : " ";
 			const gutter = isCurrent || isCommented ? safeStyle(this.tl, ` ${marker} `, { fg: "accent" }) : "   ";
 			const body = truncateToWidth(highlighted.lines[di]!, Math.max(1, gutteredWidth));
-			fileLines.push(truncateToWidth(gutter + body, fileAreaWidth));
+			fileLines.push(truncateToWidth(gutter + body, w));
 		}
 
-		// Assemble: header, body, footer.
-		const out: string[] = [this.renderHeader(w)];
-		if (sidePanel) {
-			const divider = safeStyle(this.tl, "│", { fg: "border" });
-			for (let row = 0; row < bodyRows; row++) {
-				const left = (fileLines[row] ?? "").padEnd(fileAreaWidth);
-				const right = (panelLines[row] ?? "").padEnd(panelWidth);
-				out.push(truncateToWidth(left + divider + right, w));
-			}
-		} else {
-			for (let row = 0; row < fileRows; row++) out.push(fileLines[row] ?? "");
-			for (const line of panelLines) out.push(truncateToWidth(line, w));
+		// Overlay the active dialog box onto the file view (centered vertically).
+		if (this.mode !== "browse") {
+			this.overlayDialog(fileLines, w);
 		}
+
+		const out: string[] = [this.renderHeader(w)];
+		out.push(...fileLines.slice(0, bodyRows));
 		out.push(this.renderFooter(w));
 		return out;
 	}
 
-	private panelTitle(): string {
-		const title = `Comments (${this.state.count})`;
-		return safeStyle(this.tl, title, { fg: "accent", bold: true });
-	}
+	/** Render the in-overlay dialog box (comment input or y/n confirmation). */
+	private overlayDialog(fileLines: string[], w: number): void {
+		const boxWidth = Math.min(DIALOG_MAX_WIDTH, Math.max(DIALOG_MIN_WIDTH, Math.floor(w * 0.7)));
+		const inner = boxWidth - 4; // "│ " + content + " │"
+		const lines: string[] = [];
 
-	private panelInputPrompt(innerWidth: number): string {
-		return truncateToWidth(safeStyle(this.tl, `L${this.cursor + 1} › comment:`, { fg: "accent" }), innerWidth);
-	}
+		if (this.mode === "comment") {
+			const prompt = safeStyle(this.tl, `L${this.cursor + 1} › comment`, { fg: "accent", bold: true });
+			lines.push(prompt);
+			lines.push(...this.input.render(Math.max(4, inner)).slice(0, 1));
+			lines.push(safeStyle(this.tl, "enter: save · esc: discard", { fg: "muted" }));
+		} else {
+			const questions: Record<string, string> = {
+				"confirm-delete": `Delete the comment on L${this.cursor + 1}?`,
+				"confirm-send": `Send ${this.state.count} comment${this.state.count === 1 ? "" : "s"} back to the agent?`,
+				"confirm-discard": "Discard all review changes and exit?",
+			};
+			const hints: Record<string, string> = {
+				"confirm-delete": "y: delete · n/esc: keep comment",
+				"confirm-send": "y: send · n/esc: keep reviewing",
+				"confirm-discard": "y: discard & exit · n/esc: keep reviewing",
+			};
+			lines.push(safeStyle(this.tl, questions[this.mode]!, { bold: true }));
+			lines.push(safeStyle(this.tl, hints[this.mode]!, { fg: "muted" }));
+		}
 
-	/** The embedded Input child's line(s), constrained to the panel width. */
-	private renderInputRow(innerWidth: number): string[] {
-		return this.input
-			.render(Math.max(1, innerWidth))
-			.slice(0, 1)
-			.map((line) => truncateToWidth(line, Math.max(1, innerWidth)));
+		const boxHeight = lines.length + 2; // + top/bottom borders
+		const boxStart = Math.max(0, Math.floor((fileLines.length - boxHeight) / 2));
+		const pad = " ".repeat(Math.max(0, Math.floor((w - boxWidth) / 2)));
+		const border = safeStyle(this.tl, "─".repeat(boxWidth), { fg: "border" });
+
+		const renderBoxRow = (content: string): string => {
+			const clamped = truncateToWidth(content, Math.max(1, inner));
+			const filler = " ".repeat(Math.max(0, inner - visibleWidth(clamped)));
+			return pad + safeStyle(this.tl, "│ ", { fg: "border" }) + clamped + filler + safeStyle(this.tl, " │", { fg: "border" });
+		};
+
+		fileLines[boxStart] = pad + truncateToWidth(border, w - Math.floor((w - boxWidth) / 2));
+		for (let i = 0; i < lines.length; i++) {
+			const row = boxStart + 1 + i;
+			if (row < fileLines.length) fileLines[row] = renderBoxRow(lines[i]!);
+		}
+		const bottom = boxStart + lines.length + 1;
+		if (bottom < fileLines.length) fileLines[bottom] = pad + truncateToWidth(border, w - Math.floor((w - boxWidth) / 2));
 	}
 
 	private renderHeader(width: number): string {
-		// Colors resolve through theme.colors (concrete Color objects) — a STRING bg token
-		// like "accent" throws at runtime (bgAnsi only carries ThemeBg tokens; crashes.json 2026-12-13).
-		const modeLabel =
-			this.mode === "comment" ? safeStyle(this.tl, " COMMENT ", { fg: "text", bg: "accent", bold: true }) : "";
+		const modeLabel = this.mode === "browse" ? "" : safeStyle(this.tl, ` ${this.mode.toUpperCase()} `, { fg: "text", bg: "accent", bold: true });
 		const left =
 			safeStyle(this.tl, " Review ", { fg: "accent", bold: true }) +
 			safeStyle(this.tl, this.file, { fg: "muted" }) +
@@ -350,35 +310,26 @@ export class ReviewerComponent implements Component, Focusable {
 	}
 
 	private renderFooter(width: number): string {
-		const keys =
-			this.mode === "comment"
-				? "enter/esc save"
-				: "↑↓/jk move · pgup/pgdn jump · c comment · d delete · y done · esc exit";
+		const hint =
+			this.mode === "browse"
+				? "↑↓/jk move · pgup/pgdn jump · c comment · d delete · y done · esc exit"
+				: this.mode === "comment"
+					? "type comment"
+					: "y/n";
 		const pos = `L ${this.cursor + 1}/${this.lines.length}`;
+		const current = this.state.getComment(this.cursor + 1);
+		const commentInfo =
+			this.state.count > 0
+				? ` · ${this.state.count} comment${this.state.count === 1 ? "" : "s"}` +
+				  (current ? safeStyle(this.tl, ` · L${this.cursor + 1}: ${truncateToWidth(current, COMMENT_PREVIEW_WIDTH)}`, { fg: "dim" }) : "")
+				: "";
+		const keysText = safeStyle(this.tl, truncateToWidth(hint, Math.max(0, width - pos.length - commentPlainLength(commentInfo))), { fg: "dim" });
 		const posText = safeStyle(this.tl, pos, { fg: "muted" });
-		const keysText = safeStyle(this.tl, truncateToWidth(keys, Math.max(0, width - pos.length - 1)), { fg: "dim" });
-		const gap = Math.max(1, width - visibleWidth(keys) - pos.length);
-		return truncateToWidth(keysText + " ".repeat(gap) + posText, width);
+		return truncateToWidth(keysText + commentInfo + " ".repeat(Math.max(1, width - visibleWidth(keysText) - commentPlainLength(commentInfo) - pos.length)) + posText, width);
 	}
+}
 
-	/** Wrapped comment-panel entry lines: "L<line>: <text>", current line highlighted. */
-	private panelEntries(innerWidth: number): { lines: string[]; rowCount: number } {
-		const lines: string[] = [];
-		if (this.state.count === 0) {
-			lines.push(safeStyle(this.tl, "No comments yet. Press c.", { fg: "dim" }));
-			return { lines, rowCount: lines.length };
-		}
-		for (const line of this.state.lines()) {
-			const text = this.state.getComment(line)!;
-			const isCurrent = line === this.cursor + 1;
-			const plain = `L${line}: ${text}`;
-			const chunks = wrapTextWithAnsi(plain, innerWidth);
-			chunks.forEach((chunk, i) => {
-				const prefix = i === 0 ? "" : "   ";
-				const styled = isCurrent ? safeStyle(this.tl, chunk, { fg: "accent", bold: true }) : chunk;
-				lines.push(truncateToWidth(prefix + styled, innerWidth));
-			});
-		}
-		return { lines, rowCount: lines.length };
-	}
+/** Visible length of styled footer commentary (ANSI-aware). */
+function commentPlainLength(styled: string): number {
+	return visibleWidth(styled);
 }

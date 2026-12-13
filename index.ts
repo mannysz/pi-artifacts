@@ -50,15 +50,10 @@ async function loadLines(cwd: string, fileArg: string): Promise<{ file: string; 
 function openReviewer(ctx: ReviewCtx, file: string, lines: string[]): Promise<ReviewOutcome> {
 	return ctx.ui.custom<ReviewOutcome>(
 		(tui: TUI, theme: Theme, _keybindings: KeybindingsManager, done) => {
-			return new ReviewerComponent(
-				tui,
-				theme,
-				file,
-				lines,
-				new ReviewState(),
-				(title, message) => ctx.ui.confirm(title, message),
-				done,
-			);
+			// No host dialogs: the component handles ALL confirmation internally.
+			// Host dialogs over a full-screen overlay deadlock input (harness freeze —
+			// KNOWN-ISSUES bug 2), so confirmations are in-overlay y/n states.
+			return new ReviewerComponent(tui, theme, file, lines, new ReviewState(), done);
 		},
 		{
 			// Full-screen: the overlay owns the terminal. The previous editor-slot
@@ -103,7 +98,7 @@ export default function docReviewer(pi: ExtensionAPI) {
 			} else {
 				const entries = await scanArtifacts(ctx.cwd);
 				if (entries.length === 0) {
-					ctx.ui.notify("No markdown artifacts found under the current directory.", "info");
+					ctx.ui.notify("No artifacts in .pi/artifacts/. Ask the agent to place documents there (artifact-review skill), or review a specific file: /artifacts <path>", "info");
 					return;
 				}
 				const store = await loadState();

@@ -1,7 +1,7 @@
 {
   "name": "pi-doc-reviewer",
-  "version": "0.2.0",
-  "description": "Pi extension: /artifacts line-by-line document reviewer TUI",
+  "version": "0.3.0",
+  "description": "Pi extension: /artifacts line-by-line document reviewer TUI (.pi/artifacts convention + bundled artifact-review skill)",
   "type": "module",
   "license": "MIT",
   "scripts": {

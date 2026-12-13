@@ -1,7 +1,12 @@
 /**
  * Artifact discovery + review-state store (pure logic; fs via node:fs/promises).
  *
- * An "artifact" is a markdown file under the session cwd worth reviewing.
+ * "Artifacts" are the markdown documents an agent places for review under
+ * `.pi/artifacts/` (convention taught by the bundled artifact-review skill;
+ * one folder per review batch/session). The scan NEVER wanders the whole
+ * worktree — only the artifacts root — so /artifacts lists exactly what was
+ * offered for review, with the session folder visible in each entry.
+ *
  * "Unreviewed changes" = file never reviewed OR content hash differs from the
  * hash recorded at the last successful review send. State lives globally at
  * ~/.pi/agent/doc-reviewer/state.json (keyed by absolute path) so reviewing
@@ -47,12 +52,18 @@ export function hashContent(content: string): string {
 }
 
 /**
- * Scan cwd recursively for markdown artifacts. Sorted by mtime desc, capped.
+ * Scan the artifacts root (default: <cwd>/.pi/artifacts) recursively for
+ * markdown documents. Sorted by mtime desc, capped. relPath is relative to
+ * cwd so the session folder shows in the picker. Missing root → [].
  * Unreadable files are skipped; walk depth and entry guards keep it cheap.
  */
-export async function scanArtifacts(cwd: string, opts: { cap?: number; maxDepth?: number } = {}): Promise<ArtifactEntry[]> {
+export async function scanArtifacts(
+	cwd: string,
+	opts: { cap?: number; maxDepth?: number; root?: string } = {},
+): Promise<ArtifactEntry[]> {
 	const cap = opts.cap ?? 50;
 	const maxDepth = opts.maxDepth ?? 6;
+	const rootDir = path.join(cwd, opts.root ?? ".pi/artifacts");
 	const out: ArtifactEntry[] = [];
 	let visited = 0;
 
@@ -88,7 +99,7 @@ export async function scanArtifacts(cwd: string, opts: { cap?: number; maxDepth?
 		}
 	}
 
-	await walk(cwd, 0);
+	await walk(rootDir, 0);
 	out.sort((a, b) => b.mtimeMs - a.mtimeMs);
 	return out.slice(0, cap);
 }

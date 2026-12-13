@@ -1,5 +1,7 @@
 /**
- * Artifact discovery + review-state store tests (temp-dir fixtures, no side effects).
+ * Artifact discovery + review-state store tests (temp-dir fixtures).
+ * Convention under test: ONLY <cwd>/.pi/artifacts/** is scanned — the worktree
+ * outside the artifacts root is never listed (Manny bug report #3, Dec 13).
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -13,38 +15,65 @@ import {
 
 async function fixture() {
 	const dir = await mkdtemp(path.join(tmpdir(), "artifact-index-"));
-	await writeFile(path.join(dir, "b-newer.md"), "# B\nline2\nline3\n");
-	await mkdir(path.join(dir, "nested"), { recursive: true });
-	await writeFile(path.join(dir, "nested", "a-older.md"), "# A\n");
-	await writeFile(path.join(dir, "notes.md"), "plain notes");
-	await writeFile(path.join(dir, "skip.txt"), "not markdown");
-	await mkdir(path.join(dir, "node_modules"), { recursive: true });
-	await writeFile(path.join(dir, "node_modules", "dep.md"), "# skip me");
-	await mkdir(path.join(dir, ".git"), { recursive: true });
-	await writeFile(path.join(dir, ".git", "x.md"), "# skip me");
-	await mkdir(path.join(dir, ".memory"), { recursive: true });
-	await writeFile(path.join(dir, ".memory", "logs.md"), "# skip me");
-	// make b-newer strictly newer than a-older
+	const art = path.join(dir, ".pi", "artifacts");
+	// session folders with review docs
+	await mkdir(path.join(art, "sess-1"), { recursive: true });
+	await mkdir(path.join(art, "sess-2"), { recursive: true });
+	await writeFile(path.join(art, "sess-1", "b-newer.md"), "# B\nline2\nline3\n");
+	await writeFile(path.join(art, "sess-1", "notes.md"), "plain notes");
+	await writeFile(path.join(art, "sess-2", "a-older.md"), "# A\n");
+	// noise that MUST be excluded (outside root / excluded dirs / non-md)
+	await writeFile(path.join(dir, "file.md"), "# outside root");
+	await mkdir(path.join(dir, "docs"), { recursive: true });
+	await writeFile(path.join(dir, "docs", "x.md"), "# outside root 2");
+	await mkdir(path.join(art, "sess-1", "node_modules"), { recursive: true });
+	await writeFile(path.join(art, "sess-1", "node_modules", "dep.md"), "# vendor");
+	await mkdir(path.join(dir, ".pi"), { recursive: true });
+	await writeFile(path.join(dir, ".pi", "config.json"), "{}");
+	// mtimes: b-newer > a-older > notes
 	const now = Date.now() / 1000;
-	await utimes(path.join(dir, "nested", "a-older.md"), now - 3600, now - 3600);
-	await utimes(path.join(dir, "b-newer.md"), now, now);
-	await utimes(path.join(dir, "notes.md"), now - 7200, now - 7200);
+	await utimes(path.join(art, "sess-2", "a-older.md"), now - 3600, now - 3600);
+	await utimes(path.join(art, "sess-1", "b-newer.md"), now, now);
+	await utimes(path.join(art, "sess-1", "notes.md"), now - 7200, now - 7200);
 	return dir;
 }
 
-test("scanArtifacts finds md files, honors exclusions, sorts mtime desc, caps", async () => {
+test("scanArtifacts lists ONLY .pi/artifacts docs, sorted mtime desc", async () => {
 	const dir = await fixture();
 	try {
 		const all = await scanArtifacts(dir);
 		const rels = all.map((e) => e.relPath);
-		assert.deepEqual(rels, ["b-newer.md", path.join("nested", "a-older.md"), "notes.md"]);
-		for (const bad of ["node_modules", ".git", ".memory"]) {
-			assert.ok(!rels.some((r) => r.includes(bad)), `${bad} leaked into scan`);
-		}
-		assert.ok(!rels.some((r) => r.endsWith(".txt")));
+		assert.deepEqual(rels, [
+			path.join(".pi", "artifacts", "sess-1", "b-newer.md"),
+			path.join(".pi", "artifacts", "sess-2", "a-older.md"),
+			path.join(".pi", "artifacts", "sess-1", "notes.md"),
+		]);
+		// worktree noise excluded
+		assert.ok(!rels.some((r) => r === "file.md" || r.startsWith("docs")), "outside-root file leaked");
+		assert.ok(!rels.some((r) => r.includes("node_modules")), "vendor leaked");
+		assert.ok(!rels.some((r) => r.endsWith(".json")));
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+test("scanArtifacts caps results", async () => {
+	const dir = await fixture();
+	try {
 		const capped = await scanArtifacts(dir, { cap: 2 });
 		assert.equal(capped.length, 2);
-		assert.equal(capped[0].relPath, "b-newer.md");
+		assert.ok(capped[0].relPath.endsWith("b-newer.md"));
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+test("scanArtifacts on missing artifacts root returns [] (guided fallback)", async () => {
+	const dir = await mkdtemp(path.join(tmpdir(), "artifact-empty-"));
+	try {
+		await writeFile(path.join(dir, "anywhere.md"), "# not in .pi/artifacts");
+		const entries = await scanArtifacts(dir);
+		assert.deepEqual(entries, []);
 	} finally {
 		await rm(dir, { recursive: true, force: true });
 	}
@@ -53,9 +82,10 @@ test("scanArtifacts finds md files, honors exclusions, sorts mtime desc, caps", 
 test("scanArtifacts entries carry hash, lines, mtime, size", async () => {
 	const dir = await fixture();
 	try {
-		const [first] = await scanArtifacts(dir);
-		assert.equal(first.lines, 4); // "# B\nline2\nline3\n".split("\n") → ["# B","line2","line3",""] = 4
-		assert.ok(first.hash.length === 64);
+		const first = (await scanArtifacts(dir))[0];
+		assert.ok(first.relPath.endsWith("b-newer.md"));
+		assert.equal(first.lines, 4); // "# B\nline2\nline3\n".split("\n") → 4 segments
+		assert.equal(first.hash.length, 64);
 		assert.ok(first.sizeBytes > 0);
 		assert.ok(first.mtimeMs > 0);
 	} finally {
@@ -64,20 +94,17 @@ test("scanArtifacts entries carry hash, lines, mtime, size", async () => {
 });
 
 test("hashContent is deterministic and content-sensitive", () => {
-	const h1 = hashContent("abc");
-	const h2 = hashContent("abc");
-	const h3 = hashContent("abd");
-	assert.equal(h1, h2);
-	assert.notEqual(h1, h3);
-	assert.equal(h1.length, 64);
+	assert.equal(hashContent("abc"), hashContent("abc"));
+	assert.notEqual(hashContent("abc"), hashContent("abd"));
+	assert.equal(hashContent("abc").length, 64);
 });
 
-test("flagFor: never-reviewed → unreviewed; matching hash → clean; changed content → unreviewed", () => {
-	const entry = { absPath: "/x/y.md", hash: "hash1" };
+test("flagFor: never-reviewed → unreviewed; matching hash → clean; changed → unreviewed", () => {
+	const entry = { absPath: "/x/.pi/artifacts/s/plan.md", hash: "hash1" };
 	assert.equal(flagFor(entry, {}), "unreviewed");
-	assert.equal(flagFor(entry, { "/x/y.md": { hash: "hash1", lastReviewedAt: 1, lastSentAt: 1 } }), "clean");
-	assert.equal(flagFor(entry, { "/x/y.md": { hash: "hash2", lastReviewedAt: 1, lastSentAt: 1 } }), "unreviewed");
-	assert.equal(flagFor(entry, { "/x/y.md": { lastReviewedAt: 1 } }), "unreviewed"); // corrupt record
+	assert.equal(flagFor(entry, { [entry.absPath]: { hash: "hash1", lastReviewedAt: 1, lastSentAt: 1 } }), "clean");
+	assert.equal(flagFor(entry, { [entry.absPath]: { hash: "hash2", lastReviewedAt: 1, lastSentAt: 1 } }), "unreviewed");
+	assert.equal(flagFor(entry, { [entry.absPath]: { lastReviewedAt: 1 } }), "unreviewed"); // corrupt record
 });
 
 test("recordReviewed is an immutable update keyed by absolute path", () => {
@@ -86,31 +113,31 @@ test("recordReviewed is an immutable update keyed by absolute path", () => {
 	assert.notEqual(next, store);
 	assert.equal(store["/x/y.md"], undefined);
 	assert.deepEqual(next["/x/y.md"], { hash: "hash1", lastReviewedAt: 12345, lastSentAt: 12345 });
-	assert.ok(next["/other.md"]); // untouched
+	assert.ok(next["/other.md"]);
 });
 
 test("state store: round-trip, missing file, corrupt file all behave", async () => {
 	const dir = await mkdtemp(path.join(tmpdir(), "artifact-state-"));
 	try {
 		const file = path.join(dir, "state.json");
-		assert.deepEqual(await loadState(file), {}); // missing → {}
+		assert.deepEqual(await loadState(file), {});
 		const store = recordReviewed({}, "/a.md", "h1", 1);
 		await saveState(store, file);
-		assert.deepEqual(await loadState(file), store); // round-trip
+		assert.deepEqual(await loadState(file), store);
 		await writeFile(file, "{corrupt json!!");
-		assert.deepEqual(await loadState(file), {}); // corrupt → {} (never throws)
+		assert.deepEqual(await loadState(file), {});
 		await writeFile(file, "[1,2,3]");
-		assert.deepEqual(await loadState(file), {}); // array → {}
+		assert.deepEqual(await loadState(file), {});
 	} finally {
 		await rm(dir, { recursive: true, force: true });
 	}
 });
 
-test("formatOption shows flag, relative path, line count, date", () => {
-	const entry = { relPath: "docs/plan.md", lines: 340, mtimeMs: new Date("2026-12-13T18:40:00Z").getTime() };
+test("formatOption shows flag, relative path (with session folder), line count", () => {
+	const entry = { relPath: ".pi/artifacts/2026-12-13/plan.md", lines: 340, mtimeMs: new Date("2026-12-13T18:40:00Z").getTime() };
 	const unrev = formatOption(entry, "unreviewed");
 	assert.match(unrev, /● UNREVIEWED/);
-	assert.match(unrev, /docs\/plan\.md/);
+	assert.match(unrev, /2026-12-13\/plan\.md/);
 	assert.match(unrev, /340L/);
 	const clean = formatOption(entry, "clean");
 	assert.match(clean, /✓ clean/);
