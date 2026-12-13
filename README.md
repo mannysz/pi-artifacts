@@ -15,8 +15,9 @@ Already symlinked globally:
 ## Usage
 
 ### `/artifacts` command
-- `/artifacts` — opens the **picker overlay** over `.pi/artifacts/` only
-  (never the worktree), with two views (`Tab` switches):
+- `/artifacts` — opens the **picker inline at the bottom of the screen** (same
+  editor-slot placement as pi's native select; not a floating overlay) over
+  `.pi/artifacts/` only (never the worktree), with two views (`Tab` switches):
   - **Live (N)** — active docs with flags: `● UNREVIEWED` (never reviewed or
     changed since last review) / `✓ clean` (reviewed at current hash).
     Keys: `↑↓`/`jk` move · `Enter` open for review · `a` archive the

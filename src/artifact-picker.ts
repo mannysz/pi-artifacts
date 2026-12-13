@@ -1,5 +1,6 @@
 /**
- * ArtifactPickerComponent — overlay picker for review artifacts with TWO VIEWS
+ * ArtifactPickerComponent — inline picker (editor slot, bottom of screen, same
+ * mount path as pi's native ui.select) for review artifacts with TWO VIEWS
  * (Live / Archived) and fully internal key handling.
  *
  * Keys (live view):    ↑↓/jk move · Enter open for review · a archive ·
@@ -8,8 +9,8 @@
  *                      confirm) · Tab switch view · esc close
  *
  * NO host dialogs anywhere: the purge confirmation is an internal y/n state
- * rendered as an in-overlay box (doom pattern). Host dialogs under a
- * full-screen overlay deadlock input — that froze the harness (KNOWN-ISSUES
+ * rendered as an in-component box (doom pattern). Host dialogs under an open
+ * overlay deadlock input — that froze the harness (KNOWN-ISSUES
  * v0.3.0 bug 2). All styling goes through safeStyle (concrete colors; token
  * strings to theme.style() can throw at runtime).
  *

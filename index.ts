@@ -89,16 +89,18 @@ async function recordSend(absPath: string, lines: string[]): Promise<void> {
 	}
 }
 
-/** Open the artifact picker overlay (Live/Archived views, internal keys).
- *  Resolves with the chosen entry for review, or null when closed. */
+/** Open the artifact picker (Live/Archived views, internal keys). Resolves with
+ *  the chosen entry for review, or null when closed.
+ *
+ *  Non-overlay on purpose: ctx.ui.custom without overlay mounts the component
+ *  INLINE in the editor slot at the bottom of the screen — the exact same mount
+ *  path as pi's native ui.select (verified in interactive-mode.js
+ *  showExtensionCustom: editorContainer.addChild + auto-restore on close).
+ *  The earlier 80%×70% center overlay floated mid-screen and was hard to see. */
 function openPicker(ctx: ReviewCtx, initial: PickerInitial, cb: PickerCallbacks): Promise<PickerResult> {
 	return ctx.ui.custom<PickerResult>(
 		(tui: TUI, theme: Theme, _keybindings: KeybindingsManager, done) =>
 			new ArtifactPickerComponent(tui, theme, initial, cb, done),
-		{
-			overlay: true,
-			overlayOptions: { width: "80%", maxHeight: "70%", anchor: "center" },
-		},
 	);
 }
 
