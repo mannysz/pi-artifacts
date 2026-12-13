@@ -1,4 +1,4 @@
-# pi-doc-reviewer
+# pi-artifacts
 
 A line-by-line document reviewer for the [pi coding agent](https://github.com/badlogic/pi-mono) TUI.
 
@@ -36,13 +36,13 @@ your repos.
 ## Install
 
 ```bash
-pi install git:github.com/mannysz/pi-doc-reviewer@v0.5.1
+pi install git:github.com/mannysz/pi-artifacts@v0.6.0
 ```
 
 Try it once without installing:
 
 ```bash
-pi -e git:github.com/mannysz/pi-doc-reviewer
+pi -e git:github.com/mannysz/pi-artifacts
 ```
 
 Requires pi ≥ 1.1.0. The package ships the extension plus the
@@ -101,7 +101,7 @@ Archive/restore/purge are state operations — files never move on their own.
 
 ## Review state
 
-`~/.pi/agent/doc-reviewer/state.json` — a global store keyed by absolute path
+`~/.pi/agent/pi-artifacts/state.json` — a global store keyed by absolute path
 (sha256 content hash + timestamps + optional archive flag with its hash
 baseline). Delete the file to reset all flags.
 

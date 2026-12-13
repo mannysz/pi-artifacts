@@ -1,5 +1,5 @@
 /**
- * pi-doc-reviewer — line-by-line document reviewer for the pi TUI.
+ * pi-artifacts — line-by-line document reviewer for the pi TUI.
  *
  * Entry points:
  *   - Slash command: /artifacts [path]   → no path: picker overlay with Live/Archived
@@ -12,7 +12,7 @@
  * artifact revives to the active list only when its content hash changes.
  * Archive/restore/purge are state operations — files never move on their own.
  *
- * Review state lives in ~/.pi/agent/doc-reviewer/state.json — global, so
+ * Review state lives in ~/.pi/agent/pi-artifacts/state.json — global, so
  * reviewing never dirties repos.
  *
  * The factory only registers capabilities; no side effects at load time.

@@ -5,7 +5,7 @@ description: Use when presenting documents (plans, summaries, reports, drafts) f
 
 # Artifact Review
 
-The user reviews documents in a full-screen TUI (pi-doc-reviewer extension):
+The user reviews documents in a full-screen TUI (pi-artifacts extension):
 line cursor (`↑↓`/`jk`), per-line comments (`c` → dialog: enter saves, esc discards),
 `d` deletes a comment, `y` sends everything back as a structured payload.
 

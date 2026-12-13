@@ -9,7 +9,7 @@
  *
  * "Unreviewed changes" = file never reviewed OR content hash differs from the
  * hash recorded at the last successful review send. State lives globally at
- * ~/.pi/agent/doc-reviewer/state.json (keyed by absolute path) so reviewing
+ * ~/.pi/agent/pi-artifacts/state.json (keyed by absolute path) so reviewing
  * never dirties the reviewed repo. All IO is best-effort: failures degrade to
  * "unreviewed" / empty state, never crash the review flow.
  */
@@ -25,7 +25,7 @@ export const EXCLUDED_DIRS = new Set([
 ]);
 
 /** Global review-state store location. */
-export const STATE_FILE = path.join(os.homedir(), ".pi", "agent", "doc-reviewer", "state.json");
+export const STATE_FILE = path.join(os.homedir(), ".pi", "agent", "pi-artifacts", "state.json");
 
 export interface ArtifactEntry {
 	absPath: string;
