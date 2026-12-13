@@ -2,8 +2,13 @@
  * pi-doc-reviewer — line-by-line document reviewer for the pi TUI.
  *
  * Entry points:
- *   - Slash command: /review <path>       → sends the review payload back as a user message
- *   - Agent tool:    request_review       → returns the payload as the tool result
+ *   - Slash command: /artifacts [path]   → no path: pick from a scanned list of
+ *     markdown artifacts (flagged with unreviewed changes since last review);
+ *     with path: review that file directly. Sends the payload back as a user message.
+ *   - Agent tool:    request_review      → returns the payload as the tool result.
+ *
+ * Review state (which files are reviewed and at which content hash) lives in
+ * ~/.pi/agent/doc-reviewer/state.json — global, so reviewing never dirties repos.
  *
  * The factory only registers capabilities; no side effects at load time.
  * All UI paths are guarded behind ctx.mode === "tui".
@@ -17,6 +22,15 @@ import type { TUI, KeybindingsManager } from "@earendil-works/pi-tui";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { ReviewerComponent, type ReviewOutcome } from "./src/reviewer-component.ts";
 import { ReviewState, buildSummaryText } from "./src/review-state.ts";
+import {
+	scanArtifacts,
+	loadState,
+	saveState,
+	flagFor,
+	recordReviewed,
+	formatOption,
+	hashContent,
+} from "./src/artifact-index.ts";
 
 type ReviewCtx = Pick<ExtensionContext, "mode" | "cwd" | "ui">;
 
@@ -32,47 +46,92 @@ async function loadLines(cwd: string, fileArg: string): Promise<{ file: string; 
 	}
 }
 
-/** Open the reviewer UI and resolve with the outcome (payload, or cancelled). */
+/** Open the reviewer UI as a FULL-SCREEN overlay and resolve with the outcome. */
 function openReviewer(ctx: ReviewCtx, file: string, lines: string[]): Promise<ReviewOutcome> {
-	return ctx.ui.custom<ReviewOutcome>((tui: TUI, theme: Theme, _keybindings: KeybindingsManager, done) => {
-		return new ReviewerComponent(
-			tui,
-			theme,
-			file,
-			lines,
-			new ReviewState(),
-			(title, message) => ctx.ui.confirm(title, message),
-			done,
-		);
-	});
+	return ctx.ui.custom<ReviewOutcome>(
+		(tui: TUI, theme: Theme, _keybindings: KeybindingsManager, done) => {
+			return new ReviewerComponent(
+				tui,
+				theme,
+				file,
+				lines,
+				new ReviewState(),
+				(title, message) => ctx.ui.confirm(title, message),
+				done,
+			);
+		},
+		{
+			// Full-screen: the overlay owns the terminal. The previous editor-slot
+			// hosting was the narrow-layout bug (right edge stopped short of screen).
+			overlay: true,
+			overlayOptions: { width: "100%", maxHeight: "100%", anchor: "top-left", margin: 0 },
+		},
+	);
+}
+
+/** Mark a file reviewed (current-content hash) in the global state store. Best-effort. */
+async function markReviewed(absPath: string, lines: string[]): Promise<void> {
+	try {
+		const store = await loadState();
+		await saveState(recordReviewed(store, absPath, hashContent(lines.join("\n"))));
+	} catch {
+		/* never block the review flow on state bookkeeping */
+	}
 }
 
 export default function docReviewer(pi: ExtensionAPI) {
-	pi.registerCommand("review", {
-		description: "Review a file line by line: /review <path>",
+	pi.registerCommand("artifacts", {
+		description:
+			"Review an artifact line by line: /artifacts [path] — no path lists reviewable markdown with unreviewed-change flags",
 		handler: async (args, ctx) => {
-			const fileArg = (args ?? "").trim();
-			if (!fileArg) {
-				ctx.ui.notify("Usage: /review <path>", "error");
-				return;
-			}
 			if (ctx.mode !== "tui") {
 				ctx.ui.notify("The review UI requires interactive pi mode (TUI)", "error");
 				return;
 			}
-			const loaded = await loadLines(ctx.cwd, fileArg);
-			if (!loaded) {
-				ctx.ui.notify(`Cannot read file for review: ${path.resolve(ctx.cwd, fileArg)}`, "error");
-				return;
+			const fileArg = (args ?? "").trim();
+			let targetFile: string;
+			let targetLines: string[];
+
+			if (fileArg) {
+				const loaded = await loadLines(ctx.cwd, fileArg);
+				if (!loaded) {
+					ctx.ui.notify(`Cannot read file for review: ${path.resolve(ctx.cwd, fileArg)}`, "error");
+					return;
+				}
+				targetFile = loaded.file;
+				targetLines = loaded.lines;
+			} else {
+				const entries = await scanArtifacts(ctx.cwd);
+				if (entries.length === 0) {
+					ctx.ui.notify("No markdown artifacts found under the current directory.", "info");
+					return;
+				}
+				const store = await loadState();
+				const options = entries.map((e) => formatOption(e, flagFor(e, store)));
+				const choice = await ctx.ui.select("Review an artifact", options);
+				if (!choice) return;
+				const idx = options.indexOf(choice);
+				if (idx < 0) return;
+				const entry = entries[idx]!;
+				let content: string;
+				try {
+					content = await readFile(entry.absPath, "utf-8");
+				} catch {
+					ctx.ui.notify(`Cannot read ${entry.relPath}`, "error");
+					return;
+				}
+				targetFile = entry.absPath;
+				targetLines = content.split("\n");
 			}
 
-			const outcome = await openReviewer(ctx, loaded.file, loaded.lines);
+			const outcome = await openReviewer(ctx, targetFile, targetLines);
 			if (outcome.cancelled) {
 				ctx.ui.notify("Review discarded", "info");
 				return;
 			}
 			// Readable markdown summary followed by the exact payload as a fenced json block.
 			pi.sendUserMessage(buildSummaryText(outcome));
+			await markReviewed(targetFile, targetLines);
 		},
 	});
 
@@ -116,6 +175,7 @@ export default function docReviewer(pi: ExtensionAPI) {
 					details: outcome,
 				};
 			}
+			await markReviewed(loaded.file, loaded.lines);
 			return {
 				content: [{ type: "text", text: buildSummaryText(outcome, params.context) }],
 				details: outcome,

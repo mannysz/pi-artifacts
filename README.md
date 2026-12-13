@@ -1,114 +1,80 @@
 # pi-doc-reviewer
 
-A line-by-line document reviewer for the [pi](https://pi.dev) TUI — vim-like, but the cursor
-moves **line by line only** (an arrow pointing at the current line). Write comments on lines,
-edit or delete them, then send the whole review back to the agent.
+A line-by-line document reviewer for the pi TUI. Open any markdown file, move a
+line cursor, attach comments, and send them back to the agent as a structured payload.
+
+## Load it
+
+Flag-only (no config changes):
+```bash
+pi --extension /Users/manny/repo/carlinhos/workspaces/pi-doc-reviewer
+```
+Permanent (every interactive session):
+```bash
+ln -s /Users/manny/repo/carlinhos/workspaces/pi-doc-reviewer ~/.pi/agent/extensions/pi-doc-reviewer
+# remove: rm ~/.pi/agent/extensions/pi-doc-reviewer
+```
 
 ## Usage
 
-### Slash command
+### `/artifacts` command
+- `/artifacts` — scans the session cwd for markdown artifacts (excluding
+  node_modules/.git/.memory/dist/build/etc.), lists them with review-state flags,
+  and opens a picker:
+  - `● UNREVIEWED` — never reviewed, or content changed since the last review
+  - `✓ clean` — reviewed at the current content hash
+- `/artifacts <path>` — reviews that file directly.
+- On send (`y` + confirm), the payload returns as a user message (readable summary
+  + fenced JSON), and the file is marked reviewed at its current hash.
 
-```
-/review <path>
-```
+### `request_review` tool (agent-facing)
+The agent calls `request_review {path, context?}`; the review UI opens, and your
+comments come back as the tool result: readable summary + `{file, comments:[{line, action, text}]}`.
 
-Opens the reviewer UI. When you press `y` and confirm, a readable markdown summary of your
-comments plus a fenced `json` payload block is sent back to the agent as a user message.
-
-### Agent tool
-
-The extension also registers a `request_review` tool, so the agent can open a review itself:
-
-- `path` (required): file to review
-- `context` (optional): instructions shown to the reviewer in the summary
-
-The tool blocks until the review finishes and returns the comments as its result
-(`content` = human-readable summary; `details` = the payload object).
-
-Outside interactive TUI mode (print/RPC/JSON), `/review` notifies an error and
-`request_review` returns an `isError` result (`review UI unavailable in this mode`).
-
-## Keys
-
-### Browse mode
+## Keys (review mode)
 
 | Key | Action |
 |---|---|
-| `↑` / `k` | Move cursor up one line |
-| `↓` / `j` | Move cursor down one line |
-| `PageUp` / `PageDown` | Jump half a viewport |
-| `c` | Comment on the current line (opens the input in the panel) |
-| `d` | Delete the current line's comment (asks for confirmation) |
-| `y` | Done — asks "Send N comment(s) back to the agent?" |
-| `esc` | Asks "Discard all review changes and exit?" |
+| `↑` `↓` / `j` `k` | move line cursor |
+| `PageUp` `PageDown` | jump half a viewport |
+| `c` | comment on current line (box opens; prefilled if already commented) |
+| `Enter` or `Esc` in box | save comment; `Esc` on empty new comment cancels; `Esc` on cleared existing comment deletes it |
+| `d` | delete current line's comment (confirm dialog) |
+| `y` | done — send comments to the agent (confirm dialog) |
+| `Esc` in browse mode | discard everything and exit (confirm dialog) |
 
-### Comment mode
+## Layout
+Full-screen overlay (`ctx.ui.custom` with `overlay: true`, 100% × 100%, top-left,
+margin 0). Comment panel: right column at ≥100 cols, bottom panel below. Long lines
+wrap with indent continuation; long files window with an `L x/y` position indicator.
 
-| Key | Action |
-|---|---|
-| `Enter` | Save the comment (empty input behaves like `esc`) |
-| `esc` | Save non-empty text; with empty text on an existing comment, deletes it; with empty text on a new comment, cancels without saving |
-| (anything else) | Typed into the input; browse keys are inert |
+## Review state
+`~/.pi/agent/doc-reviewer/state.json` — global store keyed by absolute path
+(`{hash, lastReviewedAt, lastSentAt}`; sha256 of content). Reviewing never writes
+into the reviewed repo. Reset flags: delete the file.
 
-Gutter: `▸` = current line, `●` = commented line (accent color). The footer shows the
-position as `L 12/340`. The comment panel is a right-side column at width ≥ 100 and a
-bottom panel when narrower; the current line's comment is highlighted there.
+## Theme safety (hard rule)
+Never pass theme token STRINGS to `theme.style()/fg()/bg()`. The pi 1.1.0 runtime
+throws `Unknown theme color` when a token is missing from the theme instance's ansi
+maps (and foreground tokens are never valid in `bg`). All styling goes through
+`src/theme-style.ts` (`safeStyle`/`buildStyleFn`), which resolves concrete colors
+via `theme.colors` with fallbacks. Regression-tested in `test/theme-style.test.mjs`
+against a mock that reproduces the exact crash.
 
-## Payload format
-
-Both flows produce the same payload:
-
-```json
-{
-  "file": "/abs/path/to/doc.md",
-  "comments": [
-    { "line": 3, "action": "add", "text": "typo here" },
-    { "line": 9, "action": "edit", "text": "reword this" }
-  ],
-  "cancelled": false
-}
-```
-
-- `line` is 1-based.
-- `action` is `"add"` (comment first written on that line during this review) or `"edit"`
-  (comment on that line was replaced during this review). There are no `"delete"` actions:
-  comments attach to lines of the file under review, not to prior state — a removed comment
-  simply disappears from the payload.
-- Discarding produces `{ file, comments: [], cancelled: true }`.
-
-## Markdown highlighting
-
-Line-level highlighting via regex with a fence-state machine across lines: headings (`#`–`######`,
-bold + accent as the size cue — terminals can't change font size), bold, italic, inline code,
-fenced code blocks, lists, links (text accented/underlined, URL muted), blockquotes, horizontal
-rules, and table rows (muted). Long lines wrap with indent continuation; the cursor stays on the
-logical line. Width math uses pi-tui's `visibleWidth` / `truncateToWidth` / `wrapTextWithAnsi`.
-
-## Design notes
-
-- `src/review-state.ts` and `src/highlighter.ts` are pure (no TUI); the highlighter takes an
-  injected `StyleFn` and caches renders per `(contentHash, width)` with explicit `invalidate()`.
-- `src/reviewer-component.ts` implements pi-tui's `Component` contract and forwards `focused`
-  to the embedded `Input` child (IME rule from tui.md). No timers, processes, or sockets —
-  the factory only registers a command and a tool.
-- File loading reads UTF-8 at review start; missing/unreadable files notify an error and open
-  no component. Empty files are reviewable (cursor on line 1).
-
-## How to load
-
+## Development
 ```bash
-# one-off
-pi --extension /path/to/pi-doc-reviewer
-
-# or install permanently
-cp -r /path/to/pi-doc-reviewer ~/.pi/agent/extensions/pi-doc-reviewer
+npm install        # devDeps PINNED to the runtime version (1.1.0) — see below
+npm test           # 40 pure-logic tests (node --test, TS stripped by node)
+npm run typecheck  # tsc --noEmit against pi 1.1.0 types
+npm run verify     # both
 ```
+**Version pinning**: devDependencies are pinned to `1.1.0` (the installed runtime),
+NOT npm `latest`. Type drift between versions is real (e.g. `Component.render`
+return type changed); jiti strips types without checking, so the `tsc` gate is the
+only thing that catches these. Peer dependencies stay `*` for distribution.
 
-Pi loads the directory's `index.ts` through jiti — no build step. The host-provided packages
-are declared in `peerDependencies` (`*` ranges) per pi's extension package rules.
-
-## Tests
-
-```bash
-npm test   # node --test test/ — 25 tests, pure modules only
-```
+## Gates before any change ships
+1. `npm run typecheck` green
+2. `npm test` green (extend tests; never weaken assertions)
+3. Load test: `pi --extension <repo> -p "Reply with exactly OK" --no-session` → OK
+4. TUI behavior is human-verified (headless cannot exercise the TUI)

@@ -19,6 +19,7 @@ import type { Theme } from "@earendil-works/pi-coding-agent";
 import { MarkdownHighlighter } from "./highlighter.ts";
 import type { StyleFn } from "./highlighter.ts";
 import { ReviewState, type ReviewPayload } from "./review-state.ts";
+import { buildStyleFn, safeStyle, asThemeLike, type ThemeLike } from "./theme-style.ts";
 
 export type ReviewOutcome = ReviewPayload;
 export type ConfirmFn = (title: string, message: string) => Promise<boolean>;
@@ -47,6 +48,8 @@ export class ReviewerComponent implements Component, Focusable {
 	private scrollStart: number | undefined;
 	private input = new Input({ placeholder: "your comment…" });
 	private highlighter = new MarkdownHighlighter();
+	private tl: ThemeLike;
+	private styleFn: StyleFn;
 
 	/** Focusable: forwarded to the Input child so IME candidate windows land correctly. */
 	get focused(): boolean {
@@ -73,6 +76,8 @@ export class ReviewerComponent implements Component, Focusable {
 		this.state = state;
 		this.confirm = confirm;
 		this.done = done;
+		this.tl = asThemeLike(theme);
+		this.styleFn = buildStyleFn(this.tl);
 		if (this.lines.length === 0) this.lines = [""];
 		this.input.onSubmit = () => this.submitComment();
 		this.input.onEscape = () => this.escapeComment();
@@ -218,57 +223,7 @@ export class ReviewerComponent implements Component, Focusable {
 		return typeof rows === "number" && rows > 0 ? rows : DEFAULT_TERM_HEIGHT;
 	}
 
-	private styleFn: StyleFn = (text, tokens) => {
-		const t = this.theme;
-		let out = text;
-		for (const token of tokens) {
-			switch (token) {
-				case "heading1":
-				case "heading2":
-					// Terminals cannot change font size; h1/h2 get bold+accent as the size cue.
-					out = t.style(out, { fg: "accent", bold: true });
-					break;
-				case "heading3":
-				case "heading4":
-				case "heading5":
-				case "heading6":
-					out = t.style(out, { fg: "accent", dim: true });
-					break;
-				case "bold":
-					out = t.style(out, { bold: true });
-					break;
-				case "italic":
-					out = t.style(out, { italic: true });
-					break;
-				case "code":
-				case "fence":
-					out = t.style(out, { fg: "success" });
-					break;
-				case "list":
-					out = t.fg("accent", out);
-					break;
-				case "linkText":
-					out = t.style(out, { fg: "accent", underline: true });
-					break;
-				case "linkUrl":
-					out = t.fg("muted", out);
-					break;
-				case "blockquote":
-					out = t.style(out, { fg: "muted", italic: true });
-					break;
-				case "hr":
-					out = t.fg("borderMuted", out);
-					break;
-				case "table":
-					out = t.fg("muted", out);
-					break;
-			}
-		}
-		return out;
-	};
-
-	render(width: number): readonly string[] {
-		const t = this.theme;
+	render(width: number): string[] {
 		const w = Math.max(20, width);
 		const sidePanel = w >= PANEL_BREAKPOINT;
 		const panelWidth = sidePanel
@@ -280,8 +235,8 @@ export class ReviewerComponent implements Component, Focusable {
 		const highlighted = this.highlighter.result(this.lines, gutteredWidth, this.styleFn);
 		const displayCount = highlighted.lines.length;
 
-		// Budget: terminal rows minus a small margin (the component lives in the editor slot).
-		const totalRows = Math.max(6, this.terminalHeight() - 4);
+		// Full-screen overlay owns the terminal: use the full row budget (no editor-slot margin).
+		const totalRows = Math.max(6, this.terminalHeight());
 		const bodyRows = Math.max(3, totalRows - 2); // minus header + footer
 
 		const commenting = this.mode === "comment";
@@ -343,15 +298,15 @@ export class ReviewerComponent implements Component, Focusable {
 			const isCurrent = logical === this.cursor;
 			const isCommented = this.state.hasComment(logical + 1);
 			const marker = isCurrent ? "▸" : isCommented ? "●" : " ";
-			const gutter = isCurrent || isCommented ? t.fg("accent", ` ${marker} `) : "   ";
+			const gutter = isCurrent || isCommented ? safeStyle(this.tl, ` ${marker} `, { fg: "accent" }) : "   ";
 			const body = truncateToWidth(highlighted.lines[di]!, Math.max(1, gutteredWidth));
 			fileLines.push(truncateToWidth(gutter + body, fileAreaWidth));
 		}
 
 		// Assemble: header, body, footer.
-		const out: string[] = [this.renderHeader(w, t)];
+		const out: string[] = [this.renderHeader(w)];
 		if (sidePanel) {
-			const divider = t.fg("border", "│");
+			const divider = safeStyle(this.tl, "│", { fg: "border" });
 			for (let row = 0; row < bodyRows; row++) {
 				const left = (fileLines[row] ?? "").padEnd(fileAreaWidth);
 				const right = (panelLines[row] ?? "").padEnd(panelWidth);
@@ -361,17 +316,17 @@ export class ReviewerComponent implements Component, Focusable {
 			for (let row = 0; row < fileRows; row++) out.push(fileLines[row] ?? "");
 			for (const line of panelLines) out.push(truncateToWidth(line, w));
 		}
-		out.push(this.renderFooter(w, t));
+		out.push(this.renderFooter(w));
 		return out;
 	}
 
 	private panelTitle(): string {
 		const title = `Comments (${this.state.count})`;
-		return this.theme.fg("accent", this.theme.style(title, { bold: true }));
+		return safeStyle(this.tl, title, { fg: "accent", bold: true });
 	}
 
 	private panelInputPrompt(innerWidth: number): string {
-		return truncateToWidth(this.theme.fg("accent", `L${this.cursor + 1} › comment:`), innerWidth);
+		return truncateToWidth(safeStyle(this.tl, `L${this.cursor + 1} › comment:`, { fg: "accent" }), innerWidth);
 	}
 
 	/** The embedded Input child's line(s), constrained to the panel width. */
@@ -382,32 +337,35 @@ export class ReviewerComponent implements Component, Focusable {
 			.map((line) => truncateToWidth(line, Math.max(1, innerWidth)));
 	}
 
-	private renderHeader(width: number, t: Theme): string {
+	private renderHeader(width: number): string {
+		// Colors resolve through theme.colors (concrete Color objects) — a STRING bg token
+		// like "accent" throws at runtime (bgAnsi only carries ThemeBg tokens; crashes.json 2026-12-13).
 		const modeLabel =
-			this.mode === "comment" ? t.style(" COMMENT ", { fg: "text", bg: "accent", bold: true }) : "";
+			this.mode === "comment" ? safeStyle(this.tl, " COMMENT ", { fg: "text", bg: "accent", bold: true }) : "";
 		const left =
-			t.fg("accent", t.style(" Review ", { bold: true })) + t.fg("muted", this.file) + modeLabel;
+			safeStyle(this.tl, " Review ", { fg: "accent", bold: true }) +
+			safeStyle(this.tl, this.file, { fg: "muted" }) +
+			modeLabel;
 		return truncateToWidth(left, width, "", true);
 	}
 
-	private renderFooter(width: number, t: Theme): string {
+	private renderFooter(width: number): string {
 		const keys =
 			this.mode === "comment"
 				? "enter/esc save"
 				: "↑↓/jk move · pgup/pgdn jump · c comment · d delete · y done · esc exit";
 		const pos = `L ${this.cursor + 1}/${this.lines.length}`;
-		const posText = t.fg("muted", pos);
-		const keysText = t.fg("dim", truncateToWidth(keys, Math.max(0, width - pos.length - 1)));
+		const posText = safeStyle(this.tl, pos, { fg: "muted" });
+		const keysText = safeStyle(this.tl, truncateToWidth(keys, Math.max(0, width - pos.length - 1)), { fg: "dim" });
 		const gap = Math.max(1, width - visibleWidth(keys) - pos.length);
 		return truncateToWidth(keysText + " ".repeat(gap) + posText, width);
 	}
 
 	/** Wrapped comment-panel entry lines: "L<line>: <text>", current line highlighted. */
 	private panelEntries(innerWidth: number): { lines: string[]; rowCount: number } {
-		const t = this.theme;
 		const lines: string[] = [];
 		if (this.state.count === 0) {
-			lines.push(t.fg("dim", "No comments yet. Press c."));
+			lines.push(safeStyle(this.tl, "No comments yet. Press c.", { fg: "dim" }));
 			return { lines, rowCount: lines.length };
 		}
 		for (const line of this.state.lines()) {
@@ -417,7 +375,7 @@ export class ReviewerComponent implements Component, Focusable {
 			const chunks = wrapTextWithAnsi(plain, innerWidth);
 			chunks.forEach((chunk, i) => {
 				const prefix = i === 0 ? "" : "   ";
-				const styled = isCurrent ? t.style(chunk, { fg: "accent", bold: true }) : chunk;
+				const styled = isCurrent ? safeStyle(this.tl, chunk, { fg: "accent", bold: true }) : chunk;
 				lines.push(truncateToWidth(prefix + styled, innerWidth));
 			});
 		}
