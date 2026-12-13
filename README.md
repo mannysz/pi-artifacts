@@ -19,6 +19,11 @@ Already symlinked globally:
   documents with review-state flags, and opens a picker:
   - `● UNREVIEWED` — never reviewed, or content changed since the last review
   - `✓ clean` — reviewed at the current content hash
+  - `🗄 Archive an artifact…` — pick an active doc to archive (state flag; the
+    file stays put). Archived docs leave the active list.
+  - `📦 Manage archived (N)` — the archived list: `↩ Restore · <path>` per item,
+    plus `💥 Purge ALL archived (N)` which **permanently deletes the files**
+    behind a confirmation dialog (safe: no overlay is open at picker time).
 - `/artifacts <path>` — reviews that file directly (escape hatch).
 - On send, the payload returns as a user message (readable summary + fenced
   JSON) and the file is marked reviewed at its current hash.
@@ -66,13 +71,14 @@ and a preview of the current line's comment.
 
 ## Review state
 `~/.pi/agent/doc-reviewer/state.json` — global store keyed by absolute path
-(sha256 of content + timestamps). Reviewing never writes into reviewed repos.
-Reset flags: delete the file.
+(content sha256 + timestamps + optional `archivedAt`). Archive/restore are state
+flags — files never move on their own. Reviewing never writes into reviewed
+repos. Reset flags: delete the file.
 
 ## Development
 ```bash
 npm install        # devDeps PINNED to the runtime version (1.1.0)
-npm test           # 42 pure-logic tests (node --test, TS stripped by node)
+npm test           # 47 pure-logic tests (node --test, TS stripped by node)
 npm run typecheck  # tsc --noEmit against pi 1.1.0 types
 npm run verify     # both
 ```

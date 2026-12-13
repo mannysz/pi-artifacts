@@ -30,6 +30,13 @@ import {
 	recordReviewed,
 	formatOption,
 	hashContent,
+	setArchived,
+	clearArchived,
+	splitByArchive,
+	removeArtifactFiles,
+	removeRecords,
+	type ArtifactEntry,
+	type ReviewStore,
 } from "./src/artifact-index.ts";
 
 type ReviewCtx = Pick<ExtensionContext, "mode" | "cwd" | "ui">;
@@ -74,6 +81,56 @@ async function markReviewed(absPath: string, lines: string[]): Promise<void> {
 	}
 }
 
+/** Pick an active artifact and archive it (state flag; the file stays put). */
+async function archiveFlow(ctx: ReviewCtx, store: ReviewStore, active: ArtifactEntry[]): Promise<void> {
+	if (active.length === 0) {
+		ctx.ui.notify("No active artifacts to archive.", "info");
+		return;
+	}
+	const options = active.map((e) => formatOption(e, flagFor(e, store)));
+	const choice = await ctx.ui.select("Which artifact to archive?", options);
+	if (!choice) return;
+	const idx = options.indexOf(choice);
+	if (idx < 0) return;
+	const entry = active[idx]!;
+	await saveState(setArchived(store, entry.absPath));
+	ctx.ui.notify(`Archived ${entry.relPath} — restore via 📦 Manage archived`, "info");
+}
+
+/**
+ * Archived list: per-item restore, or purge-all behind a confirmation
+ * (permanent file deletion). Host confirm is SAFE here: no overlay is open
+ * (the harness freeze was a host dialog rendered beneath a full-screen overlay).
+ */
+async function manageArchivedFlow(ctx: ReviewCtx, store: ReviewStore, archived: ArtifactEntry[]): Promise<void> {
+	if (archived.length === 0) {
+		ctx.ui.notify("No archived artifacts.", "info");
+		return;
+	}
+	const PURGE = `💥 Purge ALL archived (${archived.length}) — permanent delete`;
+	const options = [...archived.map((e) => `↩ Restore · ${e.relPath}`), PURGE];
+	const choice = await ctx.ui.select("Archived artifacts", options);
+	if (!choice) return;
+	if (choice === PURGE) {
+		const ok = await ctx.ui.confirm(
+			"Purge all archived artifacts?",
+			`Permanently delete ${archived.length} file(s):\n${archived.map((e) => "• " + e.relPath).join("\n")}`,
+		);
+		if (!ok) return;
+		const paths = archived.map((e) => e.absPath);
+		const deleted = await removeArtifactFiles(paths);
+		await saveState(removeRecords(store, paths));
+		ctx.ui.notify(`Purged ${deleted.length}/${paths.length} archived artifact(s).`, "info");
+		return;
+	}
+	const idx = options.indexOf(choice);
+	if (idx >= 0 && idx < archived.length) {
+		const entry = archived[idx]!;
+		await saveState(clearArchived(store, entry.absPath));
+		ctx.ui.notify(`Restored ${entry.relPath}`, "info");
+	}
+}
+
 export default function docReviewer(pi: ExtensionAPI) {
 	pi.registerCommand("artifacts", {
 		description:
@@ -102,12 +159,30 @@ export default function docReviewer(pi: ExtensionAPI) {
 					return;
 				}
 				const store = await loadState();
-				const options = entries.map((e) => formatOption(e, flagFor(e, store)));
+				const { active, archived } = splitByArchive(entries, store);
+
+				const ARCHIVE_ACTION = "🗄 Archive an artifact…";
+				const MANAGE_ACTION = `📦 Manage archived (${archived.length})`;
+				const options = [
+					...active.map((e) => formatOption(e, flagFor(e, store))),
+					ARCHIVE_ACTION,
+					MANAGE_ACTION,
+				];
 				const choice = await ctx.ui.select("Review an artifact", options);
 				if (!choice) return;
 				const idx = options.indexOf(choice);
 				if (idx < 0) return;
-				const entry = entries[idx]!;
+
+				if (choice === ARCHIVE_ACTION) {
+					await archiveFlow(ctx, store, active);
+					return;
+				}
+				if (choice === MANAGE_ACTION) {
+					await manageArchivedFlow(ctx, store, archived);
+					return;
+				}
+
+				const entry = active[idx]!;
 				let content: string;
 				try {
 					content = await readFile(entry.absPath, "utf-8");

@@ -10,7 +10,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
 	scanArtifacts, loadState, saveState, flagFor, recordReviewed,
-	formatOption, hashContent, EXCLUDED_DIRS,
+	formatOption, hashContent, setArchived, clearArchived, splitByArchive,
+	removeArtifactFiles, removeRecords, EXCLUDED_DIRS,
 } from "../src/artifact-index.ts";
 
 async function fixture() {
@@ -148,4 +149,57 @@ test("EXCLUDED_DIRS covers the noise set", () => {
 	for (const d of ["node_modules", ".git", ".memory", "dist", "build", ".pi", ".wrangler"]) {
 		assert.ok(EXCLUDED_DIRS.has(d), `${d} should be excluded`);
 	}
+});
+
+test("recordReviewed merges and preserves archivedAt", () => {
+	const archivedStore = setArchived({}, "/x/y.md", 999);
+	const reviewed = recordReviewed(archivedStore, "/x/y.md", "hash2", 12345);
+	assert.equal(reviewed["/x/y.md"].archivedAt, 999);
+	assert.equal(reviewed["/x/y.md"].hash, "hash2");
+	assert.equal(reviewed["/x/y.md"].lastSentAt, 12345);
+});
+
+test("setArchived/clearArchived round-trip preserves review fields", () => {
+	let store = recordReviewed({}, "/a.md", "h1", 100);
+	store = setArchived(store, "/a.md", 200);
+	assert.equal(store["/a.md"].archivedAt, 200);
+	assert.equal(store["/a.md"].hash, "h1");
+	store = clearArchived(store, "/a.md");
+	assert.equal(store["/a.md"].archivedAt, undefined);
+	assert.equal(store["/a.md"].hash, "h1");
+	assert.equal(clearArchived(store, "/missing.md")["/missing.md"], undefined);
+});
+
+test("splitByArchive partitions active vs archived", () => {
+	const entries = [
+		{ absPath: "/a.md", hash: "h1" },
+		{ absPath: "/b.md", hash: "h2" },
+		{ absPath: "/c.md", hash: "h3" },
+	];
+	const store = { "/b.md": { archivedAt: 1 } };
+	const { active, archived } = splitByArchive(entries, store);
+	assert.deepEqual(active.map((e) => e.absPath), ["/a.md", "/c.md"]);
+	assert.deepEqual(archived.map((e) => e.absPath), ["/b.md"]);
+});
+
+test("removeArtifactFiles deletes files and tolerates missing ones", async () => {
+	const dir = await mkdtemp(path.join(tmpdir(), "artifact-purge-"));
+	try {
+		const f1 = path.join(dir, "one.md");
+		const f2 = path.join(dir, "two.md");
+		await writeFile(f1, "x");
+		await writeFile(f2, "x");
+		const deleted = await removeArtifactFiles([f1, f2, path.join(dir, "gone.md")]);
+		assert.equal(deleted.length, 3); // rm --force tolerates missing
+		const { readdir } = await import("node:fs/promises");
+		assert.deepEqual(await readdir(dir), []);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+test("removeRecords drops only the purged keys", () => {
+	const store = { "/a.md": { hash: "h" }, "/b.md": { hash: "h" }, "/c.md": { hash: "h" } };
+	const next = removeRecords(store, ["/a.md", "/c.md"]);
+	assert.deepEqual(Object.keys(next), ["/b.md"]);
 });

@@ -31,5 +31,10 @@ line cursor (`↑↓`/`jk`), per-line comments (`c` → dialog: enter saves, esc
 - Keep filenames descriptive; the picker shows path · line count · mtime · flag.
 - After addressing the user's comments, update the document and offer review
   again — the changed hash re-flags it as `● UNREVIEWED`.
+- The user can ARCHIVE artifacts from the picker (🗄). Archived documents
+  disappear from the active list until restored (📦 Manage archived); "Purge
+  ALL archived" deletes them permanently (with confirmation). If a document you
+  placed stops appearing, it was likely archived — do NOT recreate it; ask the
+  user or restore it from 📦 Manage archived.
 - For a quick look at a single file without the picker convention, the user can
   always run `/artifacts <path>` directly.

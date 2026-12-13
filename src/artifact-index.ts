@@ -15,7 +15,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { readdir, readFile, stat, mkdir, writeFile } from "node:fs/promises";
+import { readdir, readFile, stat, mkdir, writeFile, rm } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 
@@ -37,9 +37,11 @@ export interface ArtifactEntry {
 }
 
 export interface StateRecord {
-	hash: string;
-	lastReviewedAt: number;
-	lastSentAt: number;
+	hash?: string;
+	lastReviewedAt?: number;
+	lastSentAt?: number;
+	/** Set when the user archived the artifact from the picker. Archived docs are excluded from the active list until restored. */
+	archivedAt?: number;
 }
 
 export type ReviewStore = Record<string, StateRecord>;
@@ -131,9 +133,59 @@ export function flagFor(entry: Pick<ArtifactEntry, "absPath" | "hash">, store: R
 	return rec && typeof rec.hash === "string" && rec.hash === entry.hash ? "clean" : "unreviewed";
 }
 
-/** Record a successful review send for a file (immutable update). */
+/** Record a successful review send for a file (immutable merge — preserves archivedAt and other fields). */
 export function recordReviewed(store: ReviewStore, absPath: string, hash: string, now: number = Date.now()): ReviewStore {
-	return { ...store, [absPath]: { hash, lastReviewedAt: now, lastSentAt: now } };
+	return { ...store, [absPath]: { ...store[absPath], hash, lastReviewedAt: now, lastSentAt: now } };
+}
+
+/** Mark an artifact archived (preserves review fields). */
+export function setArchived(store: ReviewStore, absPath: string, now: number = Date.now()): ReviewStore {
+	return { ...store, [absPath]: { ...store[absPath], archivedAt: now } };
+}
+
+/** Remove the archive flag (restores to the active list; review fields untouched). */
+export function clearArchived(store: ReviewStore, absPath: string): ReviewStore {
+	const rec = store[absPath];
+	if (!rec) return store;
+	const { archivedAt: _drop, ...rest } = rec;
+	return { ...store, [absPath]: rest };
+}
+
+/** Partition scanned entries into active vs archived per the state store. */
+export function splitByArchive(
+	entries: ArtifactEntry[],
+	store: ReviewStore,
+): { active: ArtifactEntry[]; archived: ArtifactEntry[] } {
+	const active: ArtifactEntry[] = [];
+	const archived: ArtifactEntry[] = [];
+	for (const e of entries) {
+		(store[e.absPath]?.archivedAt ? archived : active).push(e);
+	}
+	return { active, archived };
+}
+
+/** Permanently delete artifact files (purge). Best-effort per file; returns deleted paths. */
+export async function removeArtifactFiles(absPaths: readonly string[]): Promise<string[]> {
+	const deleted: string[] = [];
+	for (const p of absPaths) {
+		try {
+			await rm(p, { force: true });
+			deleted.push(p);
+		} catch {
+			// unreadable/unlinked file: continue with the rest
+		}
+	}
+	return deleted;
+}
+
+/** Drop state records for purged paths (immutable). */
+export function removeRecords(store: ReviewStore, absPaths: readonly string[]): ReviewStore {
+	const next: ReviewStore = {};
+	const drop = new Set(absPaths);
+	for (const [k, v] of Object.entries(store)) {
+		if (!drop.has(k)) next[k] = v;
+	}
+	return next;
 }
 
 /** One select() option string: flag mark, relative path, line count, mtime stamp. */
