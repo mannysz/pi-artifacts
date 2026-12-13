@@ -1,7 +1,7 @@
 /**
  * Artifact discovery + review-state store tests (temp-dir fixtures).
  * Convention under test: ONLY <cwd>/.pi/artifacts/** is scanned — the worktree
- * outside the artifacts root is never listed (Manny bug report #3, Dec 13).
+ * outside the artifacts root is never listed (regression: worktree-wide scan).
  */
 import test from "node:test";
 import assert from "node:assert/strict";

@@ -11,7 +11,7 @@
  * dialogs (ctx.ui.confirm/input/editor) are opened while this overlay is up:
  * a focused full-screen overlay retains input ownership, so host dialogs
  * render BENEATH it (invisible) while stealing input — that deadlock froze
- * the harness on esc (Manny smoke test, Dec 13). Confirmation prompts are
+ * the TUI on esc (caught in initial smoke testing). Confirmation prompts are
  * rendered as in-overlay boxes with y/n handling.
  *
  * Modes:

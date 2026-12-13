@@ -1,9 +1,16 @@
 {
   "name": "pi-doc-reviewer",
   "version": "0.5.1",
-  "description": "Pi extension: /artifacts line-by-line document reviewer TUI (.pi/artifacts convention + bundled artifact-review skill)",
+  "description": "Line-by-line document reviewer for the pi TUI: cursor, per-line comments, structured payloads back to your agent. /artifacts picker with Live/Archived views and an auto-archive lifecycle.",
   "type": "module",
   "license": "MIT",
+  "keywords": ["pi-package", "pi-extension", "pi", "tui", "document-review"],
+  "repository": { "type": "git", "url": "https://github.com/mannysz/pi-doc-reviewer" },
+  "pi": {
+    "extensions": ["./index.ts"],
+    "skills": ["./skills"]
+  },
+  "files": ["index.ts", "src", "skills", "README.md", "LICENSE"],
   "scripts": {
     "test": "node --test test/",
     "typecheck": "tsc --noEmit",

@@ -1,98 +1,144 @@
 # pi-doc-reviewer
 
-A line-by-line document reviewer for the pi TUI. Open a markdown artifact, move
-a line cursor, attach comments through dialog boxes, and send them back to the
-agent as a structured payload.
+A line-by-line document reviewer for the [pi coding agent](https://github.com/badlogic/pi-mono) TUI.
 
-## Load it
+Your agent drafts a document — a decision brief, a plan, a report — and you review
+it like code: move a line cursor, attach comments to specific lines, send them
+back. The agent receives a structured payload and acts on it precisely, instead
+of parsing your freeform "looks good except line 21…".
 
-Already symlinked globally:
 ```
-~/.pi/agent/extensions/pi-doc-reviewer → workspaces/pi-doc-reviewer
+ Artifacts │ ▸ Live (2)   Archived (1)
+▸ ● UNREVIEWED · .pi/artifacts/launch/decision-brief.md · 71L · 2h ago
+  ✓ clean      · .pi/artifacts/launch/draft-post.md · 34L · 1d ago
+ ↑↓ move · Enter open · a archive · Tab views · esc close
 ```
-(`/reload` in an active session, or any new session. Remove: delete the symlink.)
+
+## Why
+
+Agents are increasingly the authors of the documents you approve: launch plans,
+pricing memos, migration proposals. Chat scrolling is a bad review surface for
+that — no stable line references, no per-line annotations, no machine-readable
+result. This extension closes the loop:
+
+1. The agent writes the document under `.pi/artifacts/<session-topic>/`
+   (a bundled skill teaches it this convention).
+2. You run `/artifacts`, pick the document, and review it full-screen in the TUI.
+3. Comments flow back to the agent as `{file, comments: [{line, action, text}]}` —
+   either in-band (blocking `request_review` tool call) or as a user message.
+4. The document is auto-archived. If the agent edits it afterward, it revives
+   as `● UNREVIEWED` automatically (sha256 content tracking).
+
+The reviewer **never writes into the reviewed file** — comments are payload,
+not edits. Review state lives in a global store, so reviewing never dirties
+your repos.
+
+## Install
+
+```bash
+pi install git:github.com/mannysz/pi-doc-reviewer@v0.5.1
+```
+
+Try it once without installing:
+
+```bash
+pi -e git:github.com/mannysz/pi-doc-reviewer
+```
+
+Requires pi ≥ 1.1.0. The package ships the extension plus the
+`artifact-review` skill (shows up as `/skill:artifact-review`).
 
 ## Usage
 
-### `/artifacts` command
-- `/artifacts` — opens the **picker inline at the bottom of the screen** (same
-  editor-slot placement as pi's native select; not a floating overlay) over
-  `.pi/artifacts/` only (never the worktree), with two views (`Tab` switches):
-  - **Live (N)** — active docs with flags: `● UNREVIEWED` (never reviewed or
-    changed since last review) / `✓ clean` (reviewed at current hash).
-    Keys: `↑↓`/`jk` move · `Enter` open for review · `a` archive the
-    highlighted doc in place · `esc` close.
-  - **Archived (N)** — keys: `↑↓`/`jk` move · `r` restore · `p` purge all
-    (internal y/n confirm — **permanently deletes the files**) · `esc` close.
-    No host dialogs anywhere: confirmations are in-overlay (freeze lesson).
-- `/artifacts <path>` — reviews that file directly (escape hatch).
-- **Lifecycle (v0.5.0)**: review sends AUTO-ARCHIVE the document; an archived
-  document revives to Live only when its content hash changes (agent edited
-  it). Archive/restore/purge are state operations — files never move alone.
-- On send, the payload returns as a user message (readable summary + fenced
-  JSON).
-- Empty `.pi/artifacts/` → guidance message pointing at the skill convention.
+### `/artifacts` — the picker
 
-### Bundled skill: `artifact-review`
-Teaches agents the convention (auto-discovered, no manifest needed):
-place review documents in `.pi/artifacts/<session-topic>/`, then call
-`request_review {path, context}` (in-band, blocks until done) or tell the user
-to run `/artifacts`. Skills show up as `/skill:artifact-review` in the TUI.
+Opens inline at the bottom of the screen (same placement as pi's native
+select), scanning `.pi/artifacts/` only — never the worktree — with two views
+(`Tab` switches between them):
 
-### `request_review` tool (agent-facing)
-The agent calls `request_review {path, context?}`; the review UI opens and your
-comments come back as the tool result.
+| View | Keys |
+|---|---|
+| **Live (N)** — active docs, flagged `● UNREVIEWED` or `✓ clean` | `↑↓`/`jk` move · `Enter` open for review · `a` archive in place · `esc` close |
+| **Archived (N)** | `↑↓`/`jk` move · `r` restore · `p` purge all (internal y/n confirm — **permanently deletes the files**) · `esc` close |
 
-## Keys (review mode)
+`/artifacts <path>` reviews any file directly, bypassing the convention.
+
+### Review mode
+
+Full-screen markdown view with syntax highlighting and a line cursor:
 
 | Key | Action |
 |---|---|
 | `↑` `↓` / `j` `k` | move line cursor |
 | `PageUp` `PageDown` | jump half a viewport |
-| `c` | comment dialog on current line (prefilled if commented) — **enter: save · esc: discard** |
-| `d` | delete current line's comment (internal y/n confirm) |
+| `c` | comment on current line (dialog: **enter saves · esc discards**) |
+| `d` | delete the current line's comment (internal y/n confirm) |
 | `y` | send comments to the agent (internal y/n confirm) |
-| `Esc` in browse mode | discard everything and exit (internal y/n confirm) |
+| `esc` | discard everything (internal y/n confirm) |
 
-Commented lines keep a `💬` gutter marker (width-padded via `visibleWidth()` so
-columns align on any terminal); the footer shows the comment count
-and a preview of the current line's comment.
+Commented lines carry a 💬 gutter marker; the footer shows the count and a
+preview of the current line's comment.
 
-## Layout & architecture rules
+### `request_review` tool (agent-facing)
 
-- **Full-width markdown view** — no side panel, no divider. The comment dialog
-  renders as a bordered box centered over the file view, INSIDE the overlay.
-- **Full-screen overlay**: `custom()` with `{overlay: true, overlayOptions:
-  {width: "100%", maxHeight: "100%", anchor: "top-left", margin: 0}}` (the
-  editor-slot hosting was the narrow-layout bug).
-- **NO host dialogs while the overlay is up** (hard rule): a focused full-screen
-  overlay retains input ownership, so `ctx.ui.confirm/input/editor` dialogs
-  render BENEATH it (invisible) while stealing input → the harness appeared
-  frozen (smoke-test bug #2). All confirmations are internal y/n key-states —
-  the doom-overlay pattern. The component never calls ctx.ui dialogs.
-- All styling goes through `src/theme-style.ts` (`safeStyle`/`buildStyleFn`) —
-  concrete colors via `theme.colors`; token STRINGS to `theme.style()` can throw
-  at runtime (the original crash). Regression-tested.
+Agents call `request_review {path, context?}`; the review UI opens in your TUI
+and blocks until you're done, returning the comments as the tool result. This
+is the in-band loop — the agent waits for your verdict before continuing.
+
+### Lifecycle
+
+```
+Live (● UNREVIEWED / ✓ clean)
+   │  review send (y → confirm)
+   ▼
+Auto-archived ──content unchanged──▶ stays archived
+   │  file edited (hash changes)
+   ▼
+Revives to Live as ● UNREVIEWED → review → auto-archived → …
+```
+
+Archive/restore/purge are state operations — files never move on their own.
 
 ## Review state
-`~/.pi/agent/doc-reviewer/state.json` — global store keyed by absolute path
-(content sha256 + timestamps + optional `archivedAt`; archiving stamps the
-current hash, and a differing hash revives the entry to Live). Reviewing never
-writes into reviewed repos. Reset flags: delete the file.
+
+`~/.pi/agent/doc-reviewer/state.json` — a global store keyed by absolute path
+(sha256 content hash + timestamps + optional archive flag with its hash
+baseline). Delete the file to reset all flags.
+
+## Design constraints (hard-won)
+
+Two rules keep this extension stable in the TUI; both are regression-tested:
+
+- **No host dialogs while an overlay is up.** A focused full-screen overlay
+  retains input ownership, so `ctx.ui.confirm/input/editor` dialogs render
+  *beneath* it (invisible) while stealing input — the app appears frozen. All
+  confirmations here are internal y/n key-states rendered as in-component boxes.
+- **Never pass theme token strings to `theme.style()`.** Foreground-only tokens
+  used as backgrounds throw `Unknown theme color` at runtime for any theme. All
+  styling routes through `src/theme-style.ts`, which resolves concrete colors
+  from `theme.colors` and cannot throw.
 
 ## Development
+
 ```bash
-npm install        # devDeps PINNED to the runtime version (1.1.0)
-npm test           # 57 pure-logic tests (node --test, TS stripped by node)
+npm install        # devDeps PINNED to the runtime version (1.1.0), not npm latest
+npm test           # 57 pure-logic tests (node --test; node strips the TS types)
 npm run typecheck  # tsc --noEmit against pi 1.1.0 types
 npm run verify     # both
 ```
-**Version pinning**: devDependencies pinned to `1.1.0` (the installed runtime),
-NOT npm `latest`. jiti strips types without checking, so the `tsc` gate is the
-only thing catching version drift. Peer deps stay `*` for distribution.
 
-## Gates before any change ships
-1. `npm run typecheck` green
-2. `npm test` green (extend tests; never weaken assertions)
-3. Load test: `pi --extension . -p "Reply with exactly OK" --no-session` → OK
-4. TUI behavior is human-verified (headless cannot exercise the TUI)
+The version pin matters: pi strips types without checking them (jiti), so the
+`tsc` gate against the *installed* runtime is the only thing catching type
+drift between pi releases. Peer dependencies stay `*` for distribution.
+
+Load test before shipping any change:
+
+```bash
+pi --extension . -p "Reply with exactly OK" --no-session
+```
+
+TUI behavior itself can't be exercised headlessly — verify interactively.
+
+## License
+
+[MIT](LICENSE)
